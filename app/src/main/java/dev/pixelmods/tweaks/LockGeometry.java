@@ -1,0 +1,39 @@
+package dev.pixelmods.tweaks;
+
+/** Pixel distances. Keep the notification shelf and the sensor clearance in the budget. */
+final class LockGeometry {
+    float rowTop, clockTop, cardTop, stackTop, bottom, scale;
+    static float clamp(float x, float min, float max) {
+        return Float.isFinite(x) ? Math.max(min, Math.min(x, max)) : min;
+    }
+
+    boolean fit(float dp, float inset, float sensor, float offset, float row, float clock,
+                float card, float media, float shelf, float dateGap, float cardGap, float listGap) {
+        bottom = sensor - 16 * dp;
+        float start = inset + 8 * dp;
+        float reserve = shelf + (media > 0 ? media + 12 * dp : 0);
+        float a = row > 0 ? clamp(13 * dp + dateGap, 8 * dp, 24 * dp) : 0;
+        float b = card > 0 ? clamp(14 * dp + cardGap, 6 * dp, 32 * dp) : 0;
+        float c = clamp(12 * dp + listGap, 8 * dp, 36 * dp);
+        float available = bottom - start - reserve - a - b - c;
+        float wanted = row + clock + card;
+        if (available <= 0 || wanted <= 0) return false;
+        scale = Math.min(1, available / wanted);
+        rowTop = start + clamp(16 * dp + offset, 0, Math.max(0, available - wanted));
+        clockTop = rowTop + row * scale + a;
+        cardTop = clockTop + clock * scale + b;
+        stackTop = cardTop + card * scale + c;
+        return true;
+    }
+
+    void blendHeader(LockGeometry target, float fraction) {
+        rowTop += (target.rowTop - rowTop) * fraction;
+        clockTop += (target.clockTop - clockTop) * fraction;
+        cardTop += (target.cardTop - cardTop) * fraction;
+        scale += (target.scale - scale) * fraction;
+    }
+
+    static float translation(float center, float left, float pivot, float contentCenter, float scale) {
+        return center - left - pivot - (contentCenter - pivot) * scale;
+    }
+}

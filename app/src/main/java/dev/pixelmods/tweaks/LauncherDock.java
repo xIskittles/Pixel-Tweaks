@@ -1,0 +1,70 @@
+package dev.pixelmods.tweaks;
+
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.Space;
+import android.widget.TextView;
+import android.graphics.drawable.Drawable;
+import de.robv.android.xposed.XC_MethodHook;
+import de.robv.android.xposed.XposedBridge;
+import static de.robv.android.xposed.XposedHelpers.*;
+
+final class LauncherDock {
+    // Center the visible dots inside the Smartspace card, including when
+    // a change in page count causes the indicator to be measured again.
+    private static final View.OnLayoutChangeListener CENTER_DOTS = (v, l, t, r, b, ol, ot, or, ob) -> {
+        if (!(v.getParent() instanceof View card) || card.getWidth() == 0 || r <= l) return;
+        float middle = (r - l + v.getPaddingLeft() - v.getPaddingRight()) / 2f;
+        v.setTranslationX(card.getWidth() / 2f - l - middle);
+    };
+
+    static void install(ClassLoader cl) {
+        Class<?> dots = findClassIfExists("com.google.android.systemui.smartspace.PagerDots", cl);
+        if (dots != null) XposedBridge.hookAllConstructors(dots, new XC_MethodHook() {
+            @Override protected void afterHookedMethod(MethodHookParam param) {
+                ((View)param.thisObject).addOnLayoutChangeListener(CENTER_DOTS);
+            }
+        });
+        Class<?> hotseat = findClass("com.android.launcher3.Hotseat", cl);
+        XposedBridge.hookAllMethods(hotseat, "onLayout", new XC_MethodHook() {
+            @Override protected void afterHookedMethod(MethodHookParam param) {
+                ViewGroup dock = (ViewGroup)param.thisObject;
+                View bar = (View)getObjectField(dock, "mQsb");
+                if (bar == null || bar.getWidth() == 0 || bar.getParent() != dock) return;
+                Space anchor = (Space)getAdditionalInstanceField(dock, "ptAnchor");
+                if (bar.getVisibility() == View.GONE || dock.getWidth() < dock.getHeight()) {
+                    if (anchor != null) anchor.setVisibility(View.GONE);
+                    bar.setScaleX(1);
+                    return;
+                }
+                // A zero-width, non-interactive layout marker keeps the dock extent
+                // stable while Launcher hands the widget to the floating animation.
+                if (anchor == null) {
+                    anchor = new Space(dock.getContext());
+                    anchor.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+                    setAdditionalInstanceField(dock, "ptAnchor", anchor);
+                    dock.addView(anchor, 0, 0);
+                }
+                anchor.setVisibility(View.VISIBLE);
+                anchor.layout(0, bar.getTop(), 0, bar.getBottom());
+                for (int i = 0; i < dock.getChildCount(); i++) {
+                    if (!(dock.getChildAt(i) instanceof ViewGroup row) ||
+                            !row.getClass().getName().endsWith("ShortcutAndWidgetContainer")) continue;
+                    float radius = 0;
+                    for (int j = 0; j < row.getChildCount(); j++) {
+                        View v = row.getChildAt(j);
+                        if (!(v instanceof TextView icon)) continue;
+                        Drawable d = icon.getCompoundDrawables()[1];
+                        if (d == null) continue;
+                        float x = row.getLeft() + v.getLeft() + v.getWidth() / 2f;
+                        // Launcher bitmap icons include a transparent shadow inset.
+                        radius = Math.max(radius, Math.abs(x - dock.getWidth()/2f)
+                                + d.getBounds().width() * .46f);
+                    }
+                    float scale = 2 * radius / bar.getWidth();
+                    if (scale >= .9f && scale <= 1.2f) bar.setScaleX(scale);
+                }
+            }
+        });
+    }
+}

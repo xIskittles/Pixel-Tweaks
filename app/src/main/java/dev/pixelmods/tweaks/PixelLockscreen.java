@@ -1,0 +1,783 @@
+package dev.pixelmods.tweaks;
+
+import android.content.Context;
+import android.animation.ValueAnimator;
+import android.view.MotionEvent;
+import android.graphics.Matrix;
+import android.graphics.Outline;
+import android.view.ViewOutlineProvider;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.ViewTreeObserver;
+import android.view.WindowInsets;
+import android.widget.TextView;
+import android.widget.LinearLayout;
+import java.util.function.Consumer;
+import de.robv.android.xposed.XC_MethodHook;
+import de.robv.android.xposed.XposedBridge;
+import de.robv.android.xposed.XposedHelpers;
+
+import static dev.pixelmods.tweaks.LockGeometry.*;
+import static dev.pixelmods.tweaks.MainHook.*;
+
+final class PixelLockscreen implements ViewTreeObserver.OnPreDrawListener, ViewTreeObserver.OnDrawListener {
+    private static final String KEY = "pixeltweaks.lockscreen";
+    private static final String STACK = "com.android.systemui.statusbar.notification.stack.";
+    private final ViewGroup root;
+    private final LockGeometry geometry = new LockGeometry();
+    private final LockGeometry ambient = new LockGeometry();
+    private float awakeMediaHeight, pulseOffset;
+    private View clippedStack;
+    private final android.graphics.Rect safeClip = new android.graphics.Rect();
+    private android.graphics.Rect priorClip;
+    private boolean guardPulse;
+    private View suppressedIcons;
+    private float originalIconAlpha;
+    private final Budget budget = new Budget();
+    private final Transform clock = new Transform(), date = new Transform(), dots = new Transform();
+    private View smartspace;
+    private int originalCardTop, placedCardTop;
+    private final int dotsId;
+    private float pageSpace = -1;
+    private boolean hasPages;
+    private ValueAnimator pageMotion;
+    private final int sensorBackgroundId;
+    private View pageDots;
+    private final Transform large = new Transform(), aod = new Transform();
+    private final int startId, endId, aodId, indicationId;
+    private final Transform shelfIcons = new Transform();
+    private final Transform shelfGap = new Transform();
+    private final Transform[] labels = {new Transform(), new Transform()};
+    private static final float MAX_PRESS = 1.10f;
+    private static final ViewOutlineProvider CIRCLE = new ViewOutlineProvider() {
+        @Override public void getOutline(View view, Outline outline) {
+            int side = Math.min(view.getWidth(), view.getHeight());
+            int x = (view.getWidth() - side) / 2, y = (view.getHeight() - side) / 2;
+            outline.setOval(x, y, x + side, y + side);
+        }
+    };
+    private ViewGroup stack;
+    private View placeholder, shelf;
+    private int originalTop, originalBottom, appliedTop = -1, appliedBottom;
+    private float oldShelfX, appliedShelfX;
+    private boolean movedShelf, failed;
+    private float oldStackY, appliedStackY;
+    private boolean movedStack, fading;
+    private final int slotId, sensorId, stackId, mediaId, dateId;
+    private final float[] bounds = new float[2];
+
+    private static final class Budget {
+        int height;
+        boolean player, mediaCard;
+    }
+
+    static void install(ClassLoader cl, Consumer<Context> setup) {
+        Class<?> keyguard = XposedHelpers.findClassIfExists(
+                "com.android.systemui.keyguard.ui.view.KeyguardRootView", cl);
+        if (keyguard == null) return;
+        installPaging(cl);
+        // Pixel chooses the vertical layout when there is no next alarm.
+        // Keep the small clock row horizontal before it measures its children.
+        Class<?> dateView = XposedHelpers.findClassIfExists(
+                "com.google.android.systemui.smartspace.DateSmartspaceView", cl);
+        if (dateView != null) XposedBridge.hookAllMethods(dateView, "setOrientation", new XC_MethodHook() {
+            @Override protected void beforeHookedMethod(MethodHookParam p) {
+                View v = (View)p.thisObject;
+                if ((int)p.args[0] != LinearLayout.VERTICAL || !(v.getParent() instanceof View parent)) return;
+                Object owner = XposedHelpers.getAdditionalInstanceField(parent, KEY);
+                if (owner instanceof PixelLockscreen layout && v.getId() == layout.dateId)
+                    p.args[0] = LinearLayout.HORIZONTAL;
+            }
+        });
+        Class<?> calculator = XposedHelpers.findClass(STACK + "NotificationStackSizeCalculator", cl);
+        Class<?> scroller = XposedHelpers.findClass(STACK + "NotificationStackScrollLayout", cl);
+        // Keep the native shelf, grouping, icons, privacy decisions and expansion gestures.
+        XposedHelpers.findAndHookMethod(calculator, "computeHeight", scroller, int.class,
+                float.class, new XC_MethodHook() {
+            @Override protected void afterHookedMethod(MethodHookParam p) throws Throwable {
+                if (p.hasThrowable()) return;
+                Object list = p.args[0];
+                Budget b = (Budget) XposedHelpers.getAdditionalInstanceField(list, KEY);
+                if (b == null || b.height <= 0 || !locked(list)
+                        || !(boolean) XposedHelpers.callMethod(p.thisObject, "onLockscreen")) return;
+                int count = (int) p.args[1];
+                float height = (float) p.getResult();
+                // Index zero is shelf-only. The first entry on Pixel is the media host.
+                if (b.player || b.mediaCard) {
+                    count = b.player ? 1 : 0;
+                    if (count != (int) p.args[1]) height = measure(p, count);
+                } else if (height > b.height) {
+                    int low = 0, high = count < 0 ? ((ViewGroup) list).getChildCount() : count;
+                    height = measure(p, 0);
+                    while (low + 1 < high) {
+                        int mid = low + (high - low) / 2;
+                        float candidate = measure(p, mid);
+                        if (candidate <= b.height) {
+                            low = mid;
+                            height = candidate;
+                        } else high = mid;
+                    }
+                }
+                p.setResult(Math.min(height, (float) b.height));
+            }
+
+            private float measure(MethodHookParam p, int count) throws Throwable {
+                return (float) XposedBridge.invokeOriginalMethod(p.method, p.thisObject,
+                        new Object[]{p.args[0], count, p.args[2]});
+            }
+        });
+        XposedBridge.hookAllConstructors(keyguard, new XC_MethodHook() {
+            @Override protected void afterHookedMethod(MethodHookParam p) {
+                ViewGroup v = (ViewGroup) p.thisObject;
+                if (XposedHelpers.getAdditionalInstanceField(v, KEY) != null) return;
+                setup.accept(v.getContext());
+                PixelLockscreen layout = new PixelLockscreen(v);
+                XposedHelpers.setAdditionalInstanceField(v, KEY, layout);
+                v.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+                    public void onViewAttachedToWindow(View view) {
+                        view.getViewTreeObserver().addOnPreDrawListener(layout);
+                        view.getViewTreeObserver().addOnDrawListener(layout);
+                    }
+                    public void onViewDetachedFromWindow(View view) {
+                        view.getViewTreeObserver().removeOnPreDrawListener(layout);
+                        view.getViewTreeObserver().removeOnDrawListener(layout);
+                        layout.reset();
+                        layout.stack = null;
+                    }
+                });
+            }
+        });
+    }
+
+    // Report completed horizontal pager drags just like the native media
+    // carousel. Taps still go through Smartspace's own listener and checks.
+    private static void installPaging(ClassLoader cl) {
+        Class<?> recycler = XposedHelpers.findClassIfExists("androidx.recyclerview.widget.RecyclerView", cl);
+        Class<?> util = XposedHelpers.findClassIfExists("com.google.android.systemui.smartspace.BcSmartSpaceUtil", cl);
+        if (recycler == null || util == null) return;
+        XC_MethodHook paging = new XC_MethodHook() {
+            @Override protected void beforeHookedMethod(MethodHookParam p) {
+                MotionEvent e = (MotionEvent)p.args[0];
+                boolean down = p.method.getName().equals("onInterceptTouchEvent");
+                if (e.getActionMasked() != (down ? MotionEvent.ACTION_DOWN : MotionEvent.ACTION_UP)
+                        || e.getPointerCount() != 1) return;
+                View list = (View)p.thisObject;
+                if (!(list.getParent() instanceof View pager) ||
+                        !(pager.getParent() instanceof View card) ||
+                        !(card.getParent() instanceof View parent)) return;
+                Object owner = XposedHelpers.getAdditionalInstanceField(parent, KEY);
+                if (!(owner instanceof PixelLockscreen layout) || layout.smartspace != card) return;
+                int state = XposedHelpers.getIntField(list, "mScrollState");
+                if (down) {
+                    if (state == 2) finishPaging((ViewGroup)list, pager, e.getX());
+                    return;
+                }
+                if (state != 1) return;
+                Object manager = XposedHelpers.getStaticObjectField(util, "sFalsingManager");
+                if (manager != null) XposedHelpers.callMethod(manager, "isFalseTouch", 21);
+            }
+        };
+        XposedBridge.hookAllMethods(recycler, "onTouchEvent", paging);
+        XposedBridge.hookAllMethods(recycler, "onInterceptTouchEvent", paging);
+    }
+
+    // RecyclerView otherwise consumes the next DOWN to brake the settling
+    // animation. Only complete a nearly landed page under the actual pointer.
+    private static void finishPaging(ViewGroup list, View pager, float x) {
+        int selected = XposedHelpers.getIntField(pager, "mCurrentItem");
+        for (int i = 0; i < list.getChildCount(); i++) {
+            View page = list.getChildAt(i);
+            int dx = page.getLeft() - list.getPaddingLeft();
+            if (Math.abs(dx) > list.getWidth() / 4 || x < page.getLeft() || x >= page.getRight()) continue;
+            if ((int)XposedHelpers.callMethod(list, "getChildAdapterPosition", page) != selected) return;
+            if (dx != 0) list.scrollBy(dx, 0);
+            XposedHelpers.callMethod(list, "stopScroll");
+            return;
+        }
+    }
+
+    private float pageSpacing(View indicator, float doze) {
+        // PagerDots becomes INVISIBLE in doze even when the pages still exist.
+        // Do not start a second layout animation at the end of the AOD fade.
+        boolean visible = doze > 0 && pageSpace >= 0 ? hasPages :
+                indicator != null && indicator.getVisibility() != View.GONE && indicator.getWidth() > 0;
+        if (pageDots != indicator) {
+            if (pageDots != null) pageDots.setTransitionAlpha(1);
+            pageDots = indicator;
+        }
+        if (pageSpace < 0) {
+            hasPages = visible;
+            pageSpace = visible ? 1 : 0;
+        } else if (hasPages != visible) {
+            hasPages = visible;
+            if (pageMotion != null) pageMotion.cancel();
+            float target = visible ? 1 : 0;
+            pageMotion = ValueAnimator.ofFloat(pageSpace, target);
+            pageMotion.setDuration(Math.max(80, Math.round(260 * Math.abs(target - pageSpace))));
+            pageMotion.setInterpolator(new android.view.animation.PathInterpolator(.22f, 0, .2f, 1));
+            pageMotion.addUpdateListener(a -> {
+                pageSpace = (float)a.getAnimatedValue();
+                root.postInvalidateOnAnimation();
+            });
+            pageMotion.start();
+        }
+        float alpha = (visible ? pageSpace : 1) * (1 - doze);
+        if (indicator != null && indicator.getTransitionAlpha() != alpha)
+            indicator.setTransitionAlpha(alpha);
+        return pageSpace;
+    }
+
+    private PixelLockscreen(ViewGroup root) {
+        this.root = root;
+        indicationId = id("keyguard_indication_area");
+        startId = id("start_button");
+        endId = id("end_button");
+        aodId = id("aod_notification_icon_container");
+        slotId = id("nssl_placeholder");
+        sensorBackgroundId = id("device_entry_icon_bg");
+        sensorId = id("device_entry_icon_view");
+        stackId = id("notification_stack_scroller");
+        mediaId = id("media_controls");
+        dotsId = id("smartspace_page_indicator");
+        dateId = id("date_smartspace_view");
+    }
+
+    private int id(String name) {
+        return root.getResources().getIdentifier(name, "id", "com.android.systemui");
+    }
+
+    private static boolean locked(Object stack) {
+        if (SplitShade.quickProgress() > .001f || XposedHelpers.getIntField(stack, "mStatusBarState") != 1
+                || XposedHelpers.getFloatField(stack, "mQsExpansionFraction") > .001f) return false;
+        Object state = XposedHelpers.getObjectField(stack, "mAmbientState");
+        return state != null
+                && XposedHelpers.getFloatField(state, "mFractionToShade") <= .001f;
+    }
+
+    private static boolean shown(View v) {
+        return v != null && v.getVisibility() == View.VISIBLE && v.getAlpha() > .05f
+                && v.getWidth() > 0 && v.getHeight() > 0;
+    }
+
+    @Override public boolean onPreDraw() {
+        if (failed) return true;
+        try {
+            SplitShade.guardFrame();
+            if (stack == null || !stack.isAttachedToWindow())
+                stack = root.getRootView().findViewById(stackId);
+            if (stack == null || root.getWidth() >= root.getHeight()) {
+                reset();
+                return true;
+            }
+            float qsProgress = SplitShade.quickProgress();
+            float fade = Math.max(0, 1 - qsProgress * 5);
+            if (fade < 1 || fading) {
+                stack.setTransitionAlpha(fade * fade);
+                fading = fade < 1;
+            }
+            // The status bar becomes SHADE before the final fingerprint fade.
+            // Keep the last placed views until the keyguard stops drawing.
+            int status = XposedHelpers.getIntField(stack, "mStatusBarState");
+            if (shown(root) && (clock.visible() || date.visible() || aod.visible() || large.visible())
+                    && (SplitShade.keyguardExiting() || status == 0)) {
+                // ConstraintLayout repositions Smartspace at the stock clock
+                // baseline during wake-and-unlock. Keep its actual touch bounds
+                // aligned to the last custom layout until the fade is over.
+                holdCard();
+                if (pageDots != null && !pageDots.isShown()) dots.restore();
+                if (rimHost != null && !aod.visible()) clearRim();
+                return true;
+            }
+            if (!locked(stack) || !shown(root)) {
+                int bar = XposedHelpers.getIntField(stack, "mStatusBarState");
+                if (bar == 1 || bar == 2) {
+                    // The shelf keeps its own width animation. Recompute its center
+                    // until it fills the stack instead of snapping to the start edge.
+                    releaseList();
+                    centerShelf((View)XposedHelpers.getObjectField(stack, "mShelf"));
+                } else reset();
+
+                return true;
+            }
+            layout();
+        } catch (Throwable t) {
+            failed = true;
+            XposedBridge.log("Pixel-Tweaks keyguard disabled for this view: " + t);
+            try { reset(); } catch (Throwable ignored) {}
+        }
+        return true;
+    }
+
+    @Override public void onDraw() {
+        if (failed || placeholder == null) return;
+        try {
+            Object state = XposedHelpers.getObjectField(stack, "mAmbientState");
+            int padding = XposedHelpers.getIntField(state, "mTopPadding");
+            if (!movedStack || stack.getTranslationY() != appliedStackY)
+                oldStackY = stack.getTranslationY();
+            movedStack = true;
+            appliedStackY = appliedTop - padding + pulseOffset;
+            if (stack.getTranslationY() != appliedStackY) stack.setTranslationY(appliedStackY);
+            if (guardPulse) {
+                // A pulsing row can temporarily translate above mTopPadding.
+                // Bound just this stack, in its own local coordinate space.
+                if (clippedStack != stack) {
+                    restoreClip();
+                    clippedStack = stack;
+                    priorClip = stack.getClipBounds();
+                }
+                int bottom = Math.max(padding, (int)(geometry.bottom - appliedStackY));
+                safeClip.set(0, padding, stack.getWidth(), bottom);
+                if (priorClip != null && !safeClip.intersect(priorClip)) safeClip.setEmpty();
+                stack.setClipBounds(safeClip);
+            } else restoreClip();
+        } catch (Throwable t) {
+            XposedBridge.log("PT draw failed: " + t);
+            failed = true;
+            root.post(this::reset);
+        }
+    }
+
+    private static void matchSurface(View button, android.content.res.ColorStateList tint) {
+        if (button != null && !button.isActivated() && !tint.equals(button.getBackgroundTintList()))
+            button.setBackgroundTintList(tint);
+    }
+
+    private void sizeShortcut(View button) {
+        // Enlarge the actual touch target. SystemUI retains long press, haptics
+        // and its own scale animation. Keep the outside margins unchanged.
+        if (button.getOutlineProvider() != CIRCLE) button.setOutlineProvider(CIRCLE);
+        if (!button.getClipToOutline()) button.setClipToOutline(true);
+        float zoom = Math.min(MAX_PRESS, Math.max(button.getScaleX(), button.getScaleY()));
+        if (button.getScaleX() != zoom) button.setScaleX(zoom);
+        if (button.getScaleY() != zoom) button.setScaleY(zoom);
+        int side = Math.round(55 * root.getResources().getDisplayMetrics().density);
+        ViewGroup.LayoutParams lp = button.getLayoutParams();
+        if (lp != null && (lp.width != side || lp.height != side)) {
+            lp.width = lp.height = side;
+            button.setLayoutParams(lp);
+        }
+    }
+
+    private void positionLabel(ViewGroup area, View start, View end) {
+        if (!shown(area) || (!shown(start) && !shown(end))) {
+            for (Transform label : labels) label.restore();
+            return;
+        }
+        float center = root.getWidth() / 2f;
+        float radius = center;
+        float cy = 0;
+        for (int i = 0; i < 2; i++) {
+            View button = i == 0 ? start : end;
+            if (!shown(button)) continue;
+            float half = button.getWidth() / 2f;
+            float distance = Math.abs(button.getLeft() + half - center);
+            radius = Math.min(radius, distance - half * MAX_PRESS);
+            cy = button.getTop() + button.getHeight() / 2f;
+        }
+        // Reserve the entire pressed state so the caption stays still during a hold.
+        float gap = 12 * root.getResources().getDisplayMetrics().density;
+        float width = 2 * (radius - gap);
+        for (int i = 0; i < labels.length; i++) {
+            View child = i < area.getChildCount() ? area.getChildAt(i) : null;
+            if (child == null || child.getWidth() == 0 || child.getVisibility() != View.VISIBLE) {
+                labels[i].restore();
+                continue;
+            }
+            float scale = Math.min(1, width / child.getWidth());
+            float y = cy - area.getTop() + (child.getTop() - area.getHeight() / 2f) * scale;
+            labels[i].place(child, center - area.getLeft(), y, child.getWidth() / 2f, scale, scale);
+        }
+    }
+
+    private void layout() {
+        View start = null, end = null;
+        ViewGroup area = null;
+        ViewGroup icons = null;
+        View time = null, big = null, row = null, glance = null, sensor = null, slot = null;
+        for (int i = 0; i < root.getChildCount(); i++) {
+            View v = root.getChildAt(i);
+            if (v.getId() == startId) sizeShortcut(start = v);
+            if (v.getId() == endId) sizeShortcut(end = v);
+            if (v.getId() == indicationId && v instanceof ViewGroup) area = (ViewGroup) v;
+            if (v.getId() == aodId && v instanceof ViewGroup) icons = (ViewGroup) v;
+            if (v.getId() == sensorId) sensor = v;
+            if (v.getId() == slotId) slot = v;
+            if (v.getVisibility() != View.VISIBLE || v.getWidth() == 0 || v.getHeight() == 0) continue;
+            String name = v.getClass().getName();
+            if (name.endsWith(".FlexClockTextView")) time = v;
+            else if (name.endsWith(".FlexClockViewGroup")) big = v;
+            else if (v.getId() == dateId) row = v;
+            else if (name.endsWith(".BcSmartspaceView")) glance = v;
+        }
+        if (sensor != null && sensor.findViewById(sensorBackgroundId) instanceof android.widget.ImageView bg) {
+            android.content.res.ColorStateList tint = bg.getImageTintList();
+            if (tint != null && android.graphics.Color.alpha(tint.getDefaultColor()) == 255) {
+                matchSurface(start, tint);
+                matchSurface(end, tint);
+                single.setSurface(tint.getDefaultColor());
+            }
+        }
+        positionLabel(area, start, end);
+        if (time == null || slot == null || sensor == null || sensor.getTop() <= 0) {
+            resetSmall();
+            if (big != null) large.scale(big, largeClockScaleX, largeClockScaleY);
+            else large.restore();
+            return;
+        }
+        large.restore();
+        float dp = root.getResources().getDisplayMetrics().density;
+        float center = root.getWidth() / 2f, width = root.getWidth() - 32 * dp;
+        WindowInsets insets = root.getRootWindowInsets();
+        float inset = insets == null ? 32 * dp : insets.getInsetsIgnoringVisibility(
+                WindowInsets.Type.statusBars() | WindowInsets.Type.displayCutout()).top;
+        View media = null, pill = null;
+        for (int i = 0; i < stack.getChildCount(); i++) {
+            View child = stack.getChildAt(i);
+            String n = child.getClass().getName();
+            if (n.endsWith(".NotificationShelf")) pill = child;
+            if (n.endsWith(".MediaContainerView") && child.getVisibility() == View.VISIBLE
+                    && child.getHeight() > 0) media = child;
+        }
+        boolean mediaCard = glance != null && mediaId != 0 && shown(glance.findViewById(mediaId));
+        float shelfH = pill != null && pill.getHeight() > 0 ? pill.getHeight() : 48 * dp;
+        bounds[0] = Float.MAX_VALUE;
+        bounds[1] = -Float.MAX_VALUE;
+        if (row instanceof LinearLayout line && line.getOrientation() != LinearLayout.HORIZONTAL) {
+            line.setOrientation(LinearLayout.HORIZONTAL);
+        }
+        if (row != null) collect(row, 0);
+        float content = bounds[1] - bounds[0];
+        if (content <= 0) row = null;
+        float sx = Math.min(width / time.getWidth(), clamp(clockScaleX, 1.05f, 3));
+        float sy = clamp(clockScaleY, sx * 1.12f, 3);
+        float dx = row == null ? 1 : Math.min(width / content, clamp(dateScaleX, .5f, 2.5f));
+        float dy = clamp(dateScaleY, .5f, 2.5f);
+        // FlexClock and DateSmartspace include generous font padding. Space
+        // their optical bounds, keeping the native views and tap handlers.
+        float rowH = row == null ? 0 : row.getHeight() * dy;
+        float clockH = time.getHeight() * sy;
+        float cardH = glance == null ? 0 : glance.getHeight();
+        boolean insetCard = cardH >= 96 * dp && !mediaCard;
+        float inner = insetCard ? 12 * dp : 0;
+        View indicator = glance == null ? null : glance.findViewById(dotsId);
+        float doze = clamp(XposedHelpers.getFloatField(
+                XposedHelpers.getObjectField(stack, "mAmbientState"), "mDozeAmount"), 0, 1);
+        float pages = pageSpacing(indicator, doze) * 9 * dp;
+        if (doze == 0 || media != null) awakeMediaHeight = media == null ? 0 : media.getHeight();
+        if (!geometry.fit(dp, inset, sensor.getTop(), keyguardTopOffsetPx,
+                rowH * .60f, clockH * .58f,
+                cardH - 2 * inner + pages, awakeMediaHeight,
+                shelfH + 6 * dp, dateExtraGapPx, cardTopMarginPx, notifTopMarginPx)) {
+            resetSmall();
+            return;
+        }
+        // Keep the notification slot stable while its media host fades away.
+        // The visible header follows the system doze fraction in both directions.
+        float iconTop = geometry.stackTop;
+        if (doze > 0 && ambient.fit(dp, inset, sensor.getTop(), keyguardTopOffsetPx,
+                rowH * .60f, clockH * .58f, cardH - 2 * inner, 0,
+                shelfH + 6 * dp, dateExtraGapPx, cardTopMarginPx, notifTopMarginPx)) {
+            geometry.blendHeader(ambient, doze);
+            iconTop += (ambient.stackTop - iconTop) * doze;
+        }
+        float k = geometry.scale;
+        // A RenderNode animation matrix also scales the native burn-in
+        // translations. Keep the system shift exactly once on both axes,
+        // so the gaps stay constant as the AOD offset changes each minute.
+        if (row == null) date.restore();
+        else date.place(row, center + (1 - dx * k) * row.getTranslationX(),
+                geometry.rowTop - rowH * k * .20f + (1 - dy * k) * row.getTranslationY(),
+                (bounds[0] + bounds[1]) / 2, dx * k, dy * k);
+        clock.place(time, center + (1 - sx * k) * time.getTranslationX(),
+                geometry.clockTop - clockH * k * .21f + (1 - sy * k) * time.getTranslationY(),
+                time.getWidth() / 2f, sx * k, sy * k);
+        placeCard(glance, geometry.cardTop - inner * k, width, k);
+        if (shown(indicator)) {
+            float middle = (indicator.getWidth() + indicator.getPaddingLeft() - indicator.getPaddingRight()) / 2f;
+            dots.place(indicator, glance.getWidth() / 2f, indicator.getTop(), middle, 1, 1);
+        } else dots.restore();
+        // The pulse card is drawn in a separate stack, outside the burn-in layer.
+        // Match its top to the actual AOD card, and let the compact strip return
+        // only after SystemUI finishes fading out the expanded notification.
+        Object state = XposedHelpers.getObjectField(stack, "mAmbientState");
+        float hide = XposedHelpers.getFloatField(state, "mHideAmount");
+        boolean pulse = doze > .95f && (hide < .999f || XposedHelpers.getBooleanField(state, "mPulsing"));
+        pulseOffset = doze > .95f ? iconTop - geometry.stackTop
+                + (glance == null ? time.getTranslationY() : glance.getTranslationY()) : 0;
+        guardPulse = doze > .95f;
+        if (pulse && icons != null) {
+            if (suppressedIcons != icons) {
+                restoreIcons();
+                suppressedIcons = icons;
+                originalIconAlpha = icons.getTransitionAlpha();
+            }
+            if (icons.getTransitionAlpha() != 0) icons.setTransitionAlpha(0);
+            clearRim();
+        } else {
+            restoreIcons();
+            positionIcons(icons, center, iconTop);
+        }
+        positionStack(slot, media != null, mediaCard);
+        centerShelf(pill);
+        if (movedShelf) {
+            float gap = pill.getTranslationY() > geometry.stackTop - appliedStackY + 12 * dp ? 6 * dp : 0;
+            shelfGap.place(pill, pill.getLeft(), pill.getTop() + gap, 0, 1, 1);
+        }
+    }
+
+    private final android.graphics.drawable.GradientDrawable rim = new android.graphics.drawable.GradientDrawable();
+    private View rimHost;
+
+    private void restoreIcons() {
+        if (suppressedIcons != null) suppressedIcons.setTransitionAlpha(originalIconAlpha);
+        suppressedIcons = null;
+    }
+
+    private void clearRim() {
+        if (rimHost != null) rimHost.getOverlay().remove(rim);
+        rimHost = null;
+    }
+
+    private void positionIcons(ViewGroup icons, float center, float iconTop) {
+        if (icons == null || icons.getVisibility() != View.VISIBLE) {
+            aod.restore();
+            clearRim();
+            return;
+        }
+        int count = 0;
+        float left = Float.MAX_VALUE, right = -Float.MAX_VALUE;
+        for (int i = 0; i < icons.getChildCount(); i++) {
+            View icon = icons.getChildAt(i);
+            if (!shown(icon)) continue;
+            count++;
+            left = Math.min(left, icon.getX());
+            right = Math.max(right, icon.getX() + icon.getWidth());
+        }
+        float dp = icons.getResources().getDisplayMetrics().density;
+        float middle = (left + right) / 2;
+        float cy = iconTop + 22 * dp;
+        if (count > 0) aod.place(icons, center, cy - icons.getHeight()/2f, middle, 1, 1);
+        if (count == 0) { aod.restore(); clearRim(); return; }
+        float halfWidth = Math.max(32 * dp, (right - left) / 2 + 11 * dp);
+        if (rimHost != root) {
+            clearRim();
+            rimHost = root;
+            rim.setStroke(Math.max(1, Math.round(dp)), 0x55ffffff);
+            rim.setCornerRadius(20 * dp);
+            root.getOverlay().add(rim);
+        }
+        float x = center + icons.getTranslationX(), y = cy + icons.getTranslationY();
+        rim.setBounds(Math.round(x - halfWidth), Math.round(y - 19 * dp),
+                Math.round(x + halfWidth), Math.round(y + 19 * dp));
+        int alpha = Math.round(255 * icons.getAlpha());
+        if (rim.getAlpha() != alpha) rim.setAlpha(alpha);
+    }
+
+    private void collect(View v, float x) {
+        if (!shown(v)) return;
+        if (v instanceof TextView) {
+            TextView t = (TextView) v;
+            if (t.length() == 0 && t.getCompoundPaddingLeft() == t.getPaddingLeft()
+                    && t.getCompoundPaddingRight() == t.getPaddingRight()) return;
+            bounds[0] = Math.min(bounds[0], x);
+            bounds[1] = Math.max(bounds[1], x + v.getWidth());
+        } else if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                View c = g.getChildAt(i);
+                collect(c, x + c.getX());
+            }
+        }
+    }
+
+    private void positionStack(View slot, boolean player, boolean mediaCard) {
+        int top = (int) Math.ceil(geometry.stackTop), bottom = (int) geometry.bottom;
+        if (placeholder != slot || slot.getTop() != appliedTop || slot.getBottom() != appliedBottom) {
+            originalTop = slot.getTop();
+            originalBottom = slot.getBottom();
+        }
+        boolean changed = placeholder != slot || top != appliedTop || bottom != appliedBottom
+                || player != budget.player || mediaCard != budget.mediaCard;
+        placeholder = slot;
+        appliedTop = top;
+        appliedBottom = bottom;
+        budget.height = bottom - top;
+        budget.player = player;
+        budget.mediaCard = mediaCard;
+        if (changed) XposedHelpers.setAdditionalInstanceField(stack, KEY, budget);
+        // Layout listeners in SystemUI propagate the slot bounds to the separate stack.
+        if (slot.getTop() != top || slot.getBottom() != bottom)
+            slot.layout(slot.getLeft(), top, slot.getRight(), bottom);
+        if (changed) refresh();
+    }
+
+    private void refresh() {
+        XposedHelpers.callMethod(stack, "updateContentHeight");
+        XposedHelpers.callMethod(stack, "requestChildrenUpdate");
+    }
+
+    private final SingleNotice single = new SingleNotice();
+
+    private void centerShelf(View pill) {
+        if (pill != shelf || !shown(pill)) restoreShelf();
+        if (!(pill instanceof ViewGroup) || !shown(pill)) return;
+        ViewGroup group = (ViewGroup) pill;
+        for (int i = 0; i < group.getChildCount(); i++) {
+            View bg = group.getChildAt(i);
+            if (!bg.getClass().getName().endsWith("NotificationShelfBackgroundView")) continue;
+            int width = XposedHelpers.getIntField(bg, "mActualWidth");
+            if (width <= 0 || width > group.getWidth()) width = bg.getWidth();
+            if (!movedShelf || group.getTranslationX() != appliedShelfX)
+                oldShelfX = group.getTranslationX();
+            shelf = group;
+            movedShelf = true;
+            boolean right = (boolean) XposedHelpers.callMethod(bg, "isAlignedToRight");
+            int extra = single.update(group, bg, width, right);
+            width += extra;
+            float left = bg.getX() + (right ? bg.getWidth() - width : 0);
+            centerIcons(group, left + width / 2f);
+            appliedShelfX = (stack.getWidth() - width) / 2f - group.getLeft() - left;
+            group.setTranslationX(appliedShelfX);
+            return;
+        }
+    }
+
+    private void centerIcons(ViewGroup group, float center) {
+        for (int i = 0; i < group.getChildCount(); i++) {
+            View v = group.getChildAt(i);
+            if (!(v instanceof ViewGroup icons) ||
+                    !v.getClass().getName().endsWith("NotificationShelfIconContainer")) continue;
+            float min = Float.MAX_VALUE, max = -Float.MAX_VALUE;
+            for (int j = 0; j < icons.getChildCount(); j++) {
+                View icon = icons.getChildAt(j);
+                if (icon.getVisibility() != View.VISIBLE || icon.getAlpha() <= .01f) continue;
+                min = Math.min(min, icon.getX());
+                max = Math.max(max, icon.getX() + icon.getWidth());
+            }
+            if (max > min) {
+                shelfIcons.place(icons, center - icons.getTranslationX(), icons.getTop(), (min + max) / 2, 1, 1);
+                return;
+            }
+        }
+        shelfIcons.restore();
+    }
+
+    private void restoreShelf() {
+        shelfIcons.restore();
+        single.clear();
+        shelfGap.restore();
+        if (movedShelf && shelf.getTranslationX() == appliedShelfX) shelf.setTranslationX(oldShelfX);
+        movedShelf = false;
+        shelf = null;
+    }
+
+    // A render-only animation matrix leaves the pager hit box at its old Y.
+    // Move its actual bounds, preserving SystemUI's translations for burn-in.
+    private void placeCard(View v, float top, float width, float scale) {
+        if (smartspace != v) restoreCard();
+        if (v == null) return;
+        if (smartspace == null || v.getTop() != placedCardTop) originalCardTop = v.getTop();
+        smartspace = v;
+        placedCardTop = Math.round(top - (1 - scale) * v.getHeight() / 2);
+        if (v.getTop() != placedCardTop) v.offsetTopAndBottom(placedCardTop - v.getTop());
+        v.setScaleX(width / v.getWidth());
+        v.setScaleY(scale);
+    }
+
+    private void holdCard() {
+        if (smartspace == null || smartspace.getParent() != root) return;
+        int top = smartspace.getTop();
+        if (top == placedCardTop) return;
+        originalCardTop = top;
+        smartspace.offsetTopAndBottom(placedCardTop - top);
+    }
+
+    private void restoreCard() {
+        if (smartspace == null) return;
+        if (smartspace.getTop() == placedCardTop) smartspace.offsetTopAndBottom(originalCardTop - placedCardTop);
+        smartspace.setScaleX(1);
+        smartspace.setScaleY(1);
+        smartspace = null;
+    }
+
+    private void resetSmall() {
+        restoreIcons();
+        pulseOffset = 0;
+        clock.restore();
+        date.restore();
+        restoreCard();
+        if (pageMotion != null) pageMotion.cancel();
+        pageMotion = null;
+        pageSpace = -1;
+        if (pageDots != null) pageDots.setTransitionAlpha(1);
+        pageDots = null;
+        dots.restore();
+        aod.restore();
+        clearRim();
+        resetStack();
+    }
+
+    private void resetStack() {
+        restoreShelf();
+        releaseList();
+    }
+
+    private void restoreClip() {
+        if (clippedStack != null && safeClip.equals(clippedStack.getClipBounds()))
+            clippedStack.setClipBounds(priorClip);
+        clippedStack = null;
+        priorClip = null;
+    }
+
+    private void releaseList() {
+        guardPulse = false;
+        restoreClip();
+        if (movedStack && stack != null && stack.getTranslationY() == appliedStackY)
+            stack.setTranslationY(oldStackY);
+        movedStack = false;
+        if (placeholder == null) return;
+        View slot = placeholder;
+        placeholder = null;
+        budget.height = 0;
+        if (stack != null) XposedHelpers.removeAdditionalInstanceField(stack, KEY);
+        if (slot.getTop() == appliedTop && slot.getBottom() == appliedBottom)
+            slot.layout(slot.getLeft(), originalTop, slot.getRight(), originalBottom);
+        if (stack != null && stack.isAttachedToWindow()) refresh();
+    }
+
+    private void reset() {
+        for (Transform label : labels) label.restore();
+        resetSmall();
+        large.restore();
+    }
+
+    // Burn-in and transition controllers own translation and scale on every frame.
+    // Keep our placement in a separate matrix so static content can stop redrawing.
+    private static final class Transform {
+        private final Matrix matrix = new Matrix();
+        private View view;
+        private float left, top, sx, sy;
+        boolean visible() {
+            return view != null && view.isShown() && view.getAlpha() > .001f;
+        }
+        void scale(View v, float w, float h) {
+            place(v, v.getLeft() + v.getWidth() / 2f, v.getTop() + v.getHeight() * (1 - h) / 2,
+                    v.getWidth() / 2f, w, h);
+        }
+        void place(View v, float center, float y, float middle, float w, float h) {
+            float x = translation(center, v.getLeft(), 0, middle, w);
+            y -= v.getTop();
+            if (view == v && left == x && top == y && sx == w && sy == h) return;
+            if (view != v) restore();
+            view = v;
+            matrix.setScale(sx = w, sy = h);
+            matrix.postTranslate(left = x, top = y);
+            v.setAnimationMatrix(matrix);
+        }
+        void restore() {
+            if (view != null) view.setAnimationMatrix(null);
+            view = null;
+        }
+    }
+}
