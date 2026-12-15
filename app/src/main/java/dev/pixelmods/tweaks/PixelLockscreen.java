@@ -26,11 +26,43 @@ final class PixelLockscreen implements ViewTreeObserver.OnPreDrawListener, ViewT
     private final ViewGroup root;
     private final LockGeometry geometry = new LockGeometry();
     private final LockGeometry ambient = new LockGeometry();
-    private float awakeMediaHeight, pulseOffset;
+    private float awakeMediaHeight, pulseOffset, lastLargeRow, lastSmallRow;
     private View clippedStack;
     private final android.graphics.Rect safeClip = new android.graphics.Rect();
     private android.graphics.Rect priorClip;
-    private boolean guardPulse;
+    private View fadingCard;
+    private void fadeCard(View card, float value) {
+        if (fadingCard != null && fadingCard != card) fadingCard.setTransitionAlpha(1);
+        fadingCard = value < 1 ? card : null;
+        if (card != null && card.getTransitionAlpha() != value) card.setTransitionAlpha(value);
+    }
+
+    private boolean guardPulse, holdingList;
+    private long listStart;
+    private float listAlpha = 1;
+
+    private void updateListFade(boolean largeFace, boolean ready) {
+        if (largeFace) {
+            holdingList = true;
+            listStart = 0;
+        }
+        if (!holdingList) return;
+        long now = android.os.SystemClock.uptimeMillis();
+        if (!largeFace && ready && listStart == 0) listStart = now;
+        float f = listStart == 0 ? 0 : clamp((now - listStart - 35) / 160f, 0, 1);
+        listAlpha = f * f * (3 - 2 * f);
+        stack.setTransitionAlpha(listAlpha);
+        if (f >= 1) holdingList = false;
+        else if (listStart != 0) root.postInvalidateOnAnimation();
+    }
+
+    private void endListFade(float alpha) {
+        fadeCard(null, 1);
+        if (holdingList && stack != null) stack.setTransitionAlpha(alpha);
+        listAlpha = 1;
+        listStart = 0;
+        holdingList = false;
+    }
     private View suppressedIcons;
     private float originalIconAlpha;
     private final Budget budget = new Budget();
@@ -290,6 +322,7 @@ final class PixelLockscreen implements ViewTreeObserver.OnPreDrawListener, ViewT
                 return true;
             }
             if (!locked(stack) || !shown(root)) {
+                endListFade(fade * fade);
                 int bar = XposedHelpers.getIntField(stack, "mStatusBarState");
                 if (bar == 1 || bar == 2) {
                     // The shelf keeps its own width animation. Recompute its center
@@ -310,14 +343,29 @@ final class PixelLockscreen implements ViewTreeObserver.OnPreDrawListener, ViewT
     }
 
     @Override public void onDraw() {
-        if (failed || placeholder == null) return;
+        if (failed) return;
+        if (holdingList && stack != null && stack.getTransitionAlpha() != listAlpha)
+            stack.setTransitionAlpha(listAlpha);
+        if (placeholder == null) return;
         try {
             Object state = XposedHelpers.getObjectField(stack, "mAmbientState");
             int padding = XposedHelpers.getIntField(state, "mTopPadding");
             if (!movedStack || stack.getTranslationY() != appliedStackY)
                 oldStackY = stack.getTranslationY();
             movedStack = true;
-            appliedStackY = appliedTop - padding + pulseOffset;
+            // During the native clock change the top padding and the first visible
+            // child can update on different frames. Anchor to the actual child.
+            float anchor = padding;
+            if (listStart != 0 && android.os.SystemClock.uptimeMillis() - listStart < 850) {
+                for (int i = 0; i < stack.getChildCount(); i++) {
+                    View child = stack.getChildAt(i);
+                    if (!shown(child)) continue;
+                    String type = child.getClass().getName();
+                    if (type.endsWith(".MediaContainerView") || type.endsWith(".ExpandableNotificationRow"))
+                        anchor = Math.min(anchor, child.getY());
+                }
+            }
+            appliedStackY = appliedTop - anchor + pulseOffset;
             if (stack.getTranslationY() != appliedStackY) stack.setTranslationY(appliedStackY);
             if (guardPulse) {
                 // A pulsing row can temporarily translate above mTopPadding.
@@ -328,7 +376,7 @@ final class PixelLockscreen implements ViewTreeObserver.OnPreDrawListener, ViewT
                     priorClip = stack.getClipBounds();
                 }
                 int bottom = Math.max(padding, (int)(geometry.bottom - appliedStackY));
-                safeClip.set(0, padding, stack.getWidth(), bottom);
+                safeClip.set(0, (int)anchor, stack.getWidth(), bottom);
                 if (priorClip != null && !safeClip.intersect(priorClip)) safeClip.setEmpty();
                 stack.setClipBounds(safeClip);
             } else restoreClip();
@@ -362,7 +410,9 @@ final class PixelLockscreen implements ViewTreeObserver.OnPreDrawListener, ViewT
 
     private void positionLabel(ViewGroup area, View start, View end) {
         if (!shown(area) || (!shown(start) && !shown(end))) {
-            for (Transform label : labels) label.restore();
+            endListFade(1);
+        lastSmallRow = lastLargeRow = 0;
+        for (Transform label : labels) label.restore();
             return;
         }
         float center = root.getWidth() / 2f;
@@ -421,15 +471,16 @@ final class PixelLockscreen implements ViewTreeObserver.OnPreDrawListener, ViewT
             }
         }
         positionLabel(area, start, end);
+        updateListFade(big != null && (time == null || shown(big)), time != null && slot != null);
+        if (holdingList && glance != null && (time != null || glance.getTop() > 90 * root.getResources().getDisplayMetrics().density))
+            fadeCard(glance, listAlpha);
+        else fadeCard(null, 1);
         if (big != null && sensor != null && sensor.getTop() > 0) {
-            if (time == null) resetSmall();
+            if (time == null) resetSmall(false);
             layoutLarge(big, bigRow, glance, sensor);
-        } else if (big == null) {
-            large.restore();
-            largeDate.restore();
         }
         if (time == null || slot == null || sensor == null || sensor.getTop() <= 0) {
-            if (big == null) resetSmall();
+            if (big == null) resetSmall(false);
             return;
         }
         float dp = root.getResources().getDisplayMetrics().density;
@@ -455,7 +506,10 @@ final class PixelLockscreen implements ViewTreeObserver.OnPreDrawListener, ViewT
         float dy = clamp(dateScaleY, .5f, 2.5f);
         // FlexClock and DateSmartspace include generous font padding. Space
         // their optical bounds, keeping the native views and tap handlers.
-        float rowH = row == null ? 0 : row.getHeight() * dy;
+        // SystemUI fades the date before the digits. Reserve its last measured
+        // height until both have finished, so the outgoing clock stays put.
+        if (row != null) lastSmallRow = row.getHeight() * dy;
+        float rowH = lastSmallRow;
         float clockH = time.getHeight() * sy;
         float cardH = glance == null ? 0 : glance.getHeight();
         boolean insetCard = cardH >= 96 * dp && !mediaCard;
@@ -492,7 +546,13 @@ final class PixelLockscreen implements ViewTreeObserver.OnPreDrawListener, ViewT
         clock.place(time, center + (1 - sx * k) * time.getTranslationX(),
                 geometry.clockTop - clockH * k * .21f + (1 - sy * k) * time.getTranslationY(),
                 time.getWidth() / 2f, sx * k, sy * k);
-        placeCard(glance, geometry.cardTop - inner * k, width, k);
+        // The small face enters from below on AOD. Keep the card below its
+        // moving baseline until the native clock translation has settled.
+        float entry = listStart == 0 ? 0 : clamp(1 - (android.os.SystemClock.uptimeMillis()
+                - listStart) / 260f, 0, 1);
+        float clearance = glance == null ? 0 : doze * entry * entry * 48 * dp;
+        if (clearance > 0) root.postInvalidateOnAnimation();
+        placeCard(glance, geometry.cardTop - inner * k + clearance, width, k);
         if (shown(indicator)) {
             float middle = (indicator.getWidth() + indicator.getPaddingLeft() - indicator.getPaddingRight()) / 2f;
             dots.place(indicator, glance.getWidth() / 2f, indicator.getTop(), middle, 1, 1);
@@ -503,7 +563,7 @@ final class PixelLockscreen implements ViewTreeObserver.OnPreDrawListener, ViewT
         Object state = XposedHelpers.getObjectField(stack, "mAmbientState");
         float hide = XposedHelpers.getFloatField(state, "mHideAmount");
         boolean pulse = doze > .95f && (hide < .999f || XposedHelpers.getBooleanField(state, "mPulsing"));
-        pulseOffset = doze > .95f ? iconTop - geometry.stackTop
+        pulseOffset = doze > .95f ? clearance + iconTop - geometry.stackTop
                 + (glance == null ? time.getTranslationY() : glance.getTranslationY()) : 0;
         guardPulse = doze > .95f;
         if (pulse && icons != null) {
@@ -516,7 +576,7 @@ final class PixelLockscreen implements ViewTreeObserver.OnPreDrawListener, ViewT
             clearRim();
         } else {
             restoreIcons();
-            positionIcons(icons, center, iconTop);
+            positionIcons(icons, center, iconTop + clearance);
         }
         positionStack(slot, media != null, mediaCard);
         centerShelf(pill);
@@ -593,10 +653,11 @@ final class PixelLockscreen implements ViewTreeObserver.OnPreDrawListener, ViewT
         if (content <= 0) row = null;
         float dx = row == null ? 1 : Math.min(width / content, clamp(dateScaleX, .5f, 2.5f));
         float dy = clamp(dateScaleY, .5f, 2.5f);
-        float rowH = row == null ? 0 : row.getHeight() * dy;
+        if (row != null) lastLargeRow = row.getHeight() * dy;
+        float rowH = lastLargeRow;
         // Reserve the stock Smartspace slot even while its card is fading.
         float top = 169 * dp;
-        if (glance != null) top = Math.max(top, glance.getBottom() + 6 * dp);
+        if (glance != null && glance.getTop() < 90 * dp) top = Math.max(top, glance.getBottom() + 6 * dp);
         if (!largeGeometry.fitLarge(dp, top, sensor.getTop(), rowH, big.getHeight(),
                 clamp(largeClockScaleY, 1, 1.6f), dateExtraGapPx)) {
             large.restore();
@@ -745,11 +806,17 @@ final class PixelLockscreen implements ViewTreeObserver.OnPreDrawListener, ViewT
         smartspace = null;
     }
 
-    private void resetSmall() {
+    private void resetSmall() { resetSmall(true); }
+
+    private void resetSmall(boolean clearHeader) {
         restoreIcons();
         pulseOffset = 0;
-        clock.restore();
-        date.restore();
+        // Visibility can toggle twice while ConstraintLayout captures transition endpoints.
+        // Leave the outgoing face transformed until the keyguard itself is released.
+        if (clearHeader) {
+            clock.restore();
+            date.restore();
+        }
         restoreCard();
         if (pageMotion != null) pageMotion.cancel();
         pageMotion = null;
@@ -791,6 +858,8 @@ final class PixelLockscreen implements ViewTreeObserver.OnPreDrawListener, ViewT
     }
 
     private void reset() {
+        endListFade(1);
+        lastSmallRow = lastLargeRow = 0;
         for (Transform label : labels) label.restore();
         resetSmall();
         large.restore();
@@ -813,7 +882,7 @@ final class PixelLockscreen implements ViewTreeObserver.OnPreDrawListener, ViewT
         void place(View v, float center, float y, float middle, float w, float h) {
             float x = translation(center, v.getLeft(), 0, middle, w);
             y -= v.getTop();
-            if (view == v && left == x && top == y && sx == w && sy == h) return;
+            if (view == v && left == x && top == y && sx == w && sy == h && matrix.equals(v.getAnimationMatrix())) return;
             if (view != v) restore();
             view = v;
             matrix.setScale(sx = w, sy = h);
