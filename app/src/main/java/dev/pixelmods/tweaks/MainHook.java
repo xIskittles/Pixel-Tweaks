@@ -30,7 +30,7 @@ public class MainHook implements IXposedHookLoadPackage {
     public static volatile float dateScaleX = 1.22f;
     public static volatile float dateScaleY = 1.22f;
     public static volatile float largeClockScaleX = 1.35f;
-    public static volatile float largeClockScaleY = 1.05f;
+    public static volatile float largeClockScaleY = 1.28f;
     public static volatile int cardTopMarginPx = 0;
     public static volatile int notifTopMarginPx = 0;
     public static volatile int keyguardTopOffsetPx = 0;

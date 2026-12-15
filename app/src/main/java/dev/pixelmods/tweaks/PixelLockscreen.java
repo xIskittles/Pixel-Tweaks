@@ -43,7 +43,7 @@ final class PixelLockscreen implements ViewTreeObserver.OnPreDrawListener, ViewT
     private ValueAnimator pageMotion;
     private final int sensorBackgroundId;
     private View pageDots;
-    private final Transform large = new Transform(), aod = new Transform();
+    private final Transform large = new Transform(), largeDate = new Transform(), aod = new Transform();
     private final int startId, endId, aodId, indicationId;
     private final Transform shelfIcons = new Transform();
     private final Transform shelfGap = new Transform();
@@ -63,7 +63,7 @@ final class PixelLockscreen implements ViewTreeObserver.OnPreDrawListener, ViewT
     private boolean movedShelf, failed;
     private float oldStackY, appliedStackY;
     private boolean movedStack, fading;
-    private final int slotId, sensorId, stackId, mediaId, dateId;
+    private final int slotId, sensorId, stackId, mediaId, dateId, largeDateId;
     private final float[] bounds = new float[2];
 
     private static final class Budget {
@@ -85,7 +85,7 @@ final class PixelLockscreen implements ViewTreeObserver.OnPreDrawListener, ViewT
                 View v = (View)p.thisObject;
                 if ((int)p.args[0] != LinearLayout.VERTICAL || !(v.getParent() instanceof View parent)) return;
                 Object owner = XposedHelpers.getAdditionalInstanceField(parent, KEY);
-                if (owner instanceof PixelLockscreen layout && v.getId() == layout.dateId)
+                if (owner instanceof PixelLockscreen layout && (v.getId() == layout.dateId || v.getId() == layout.largeDateId))
                     p.args[0] = LinearLayout.HORIZONTAL;
             }
         });
@@ -240,6 +240,7 @@ final class PixelLockscreen implements ViewTreeObserver.OnPreDrawListener, ViewT
         mediaId = id("media_controls");
         dotsId = id("smartspace_page_indicator");
         dateId = id("date_smartspace_view");
+        largeDateId = id("date_smartspace_view_large");
     }
 
     private int id(String name) {
@@ -394,7 +395,7 @@ final class PixelLockscreen implements ViewTreeObserver.OnPreDrawListener, ViewT
         View start = null, end = null;
         ViewGroup area = null;
         ViewGroup icons = null;
-        View time = null, big = null, row = null, glance = null, sensor = null, slot = null;
+        View time = null, big = null, bigRow = null, row = null, glance = null, sensor = null, slot = null;
         for (int i = 0; i < root.getChildCount(); i++) {
             View v = root.getChildAt(i);
             if (v.getId() == startId) sizeShortcut(start = v);
@@ -408,6 +409,7 @@ final class PixelLockscreen implements ViewTreeObserver.OnPreDrawListener, ViewT
             if (name.endsWith(".FlexClockTextView")) time = v;
             else if (name.endsWith(".FlexClockViewGroup")) big = v;
             else if (v.getId() == dateId) row = v;
+            else if (v.getId() == largeDateId) bigRow = v;
             else if (name.endsWith(".BcSmartspaceView")) glance = v;
         }
         if (sensor != null && sensor.findViewById(sensorBackgroundId) instanceof android.widget.ImageView bg) {
@@ -419,13 +421,17 @@ final class PixelLockscreen implements ViewTreeObserver.OnPreDrawListener, ViewT
             }
         }
         positionLabel(area, start, end);
+        if (big != null && sensor != null && sensor.getTop() > 0) {
+            if (time == null) resetSmall();
+            layoutLarge(big, bigRow, glance, sensor);
+        } else if (big == null) {
+            large.restore();
+            largeDate.restore();
+        }
         if (time == null || slot == null || sensor == null || sensor.getTop() <= 0) {
-            resetSmall();
-            if (big != null) large.scale(big, largeClockScaleX, largeClockScaleY);
-            else large.restore();
+            if (big == null) resetSmall();
             return;
         }
-        large.restore();
         float dp = root.getResources().getDisplayMetrics().density;
         float center = root.getWidth() / 2f, width = root.getWidth() - 32 * dp;
         WindowInsets insets = root.getRootWindowInsets();
@@ -441,13 +447,7 @@ final class PixelLockscreen implements ViewTreeObserver.OnPreDrawListener, ViewT
         }
         boolean mediaCard = glance != null && mediaId != 0 && shown(glance.findViewById(mediaId));
         float shelfH = pill != null && pill.getHeight() > 0 ? pill.getHeight() : 48 * dp;
-        bounds[0] = Float.MAX_VALUE;
-        bounds[1] = -Float.MAX_VALUE;
-        if (row instanceof LinearLayout line && line.getOrientation() != LinearLayout.HORIZONTAL) {
-            line.setOrientation(LinearLayout.HORIZONTAL);
-        }
-        if (row != null) collect(row, 0);
-        float content = bounds[1] - bounds[0];
+        float content = measureRow(row);
         if (content <= 0) row = null;
         float sx = Math.min(width / time.getWidth(), clamp(clockScaleX, 1.05f, 3));
         float sy = clamp(clockScaleY, sx * 1.12f, 3);
@@ -572,6 +572,50 @@ final class PixelLockscreen implements ViewTreeObserver.OnPreDrawListener, ViewT
                 Math.round(x + halfWidth), Math.round(y + 19 * dp));
         int alpha = Math.round(255 * icons.getAlpha());
         if (rim.getAlpha() != alpha) rim.setAlpha(alpha);
+    }
+
+    private float measureRow(View row) {
+        bounds[0] = Float.MAX_VALUE;
+        bounds[1] = -Float.MAX_VALUE;
+        if (row instanceof LinearLayout line && line.getOrientation() != LinearLayout.HORIZONTAL) {
+            line.setOrientation(LinearLayout.HORIZONTAL);
+        }
+        if (row != null) collect(row, 0);
+        return bounds[1] - bounds[0];
+    }
+
+    private final LockGeometry largeGeometry = new LockGeometry();
+
+    private void layoutLarge(View big, View row, View glance, View sensor) {
+        float dp = root.getResources().getDisplayMetrics().density;
+        float center = root.getWidth() * .5f, width = root.getWidth() - 32 * dp;
+        float content = measureRow(row);
+        if (content <= 0) row = null;
+        float dx = row == null ? 1 : Math.min(width / content, clamp(dateScaleX, .5f, 2.5f));
+        float dy = clamp(dateScaleY, .5f, 2.5f);
+        float rowH = row == null ? 0 : row.getHeight() * dy;
+        // Reserve the stock Smartspace slot even while its card is fading.
+        float top = 169 * dp;
+        if (glance != null) top = Math.max(top, glance.getBottom() + 6 * dp);
+        if (!largeGeometry.fitLarge(dp, top, sensor.getTop(), rowH, big.getHeight(),
+                clamp(largeClockScaleY, 1, 1.6f), dateExtraGapPx)) {
+            large.restore();
+            largeDate.restore();
+            return;
+        }
+        float sy = largeGeometry.scale;
+        float sx = Math.min(width / big.getWidth(), Math.min(largeClockScaleX, sy * 1.1f));
+        // The thinner AOD digits have a larger optical inset than the bold lock face.
+        float doze = clamp(XposedHelpers.getFloatField(
+                XposedHelpers.getObjectField(stack, "mAmbientState"), "mDozeAmount"), 0, 1);
+        float fontInset = big.getHeight() * sy * (.046f + .034f * doze);
+        large.place(big, center + (1 - sx) * big.getTranslationX(),
+                largeGeometry.clockTop - fontInset + (1 - sy) * big.getTranslationY(),
+                big.getWidth() * .5f, sx, sy);
+        if (row == null) largeDate.restore();
+        else largeDate.place(row, center + (1 - dx) * row.getTranslationX(),
+                largeGeometry.rowTop + (1 - dy) * row.getTranslationY(),
+                (bounds[0] + bounds[1]) * .5f, dx, dy);
     }
 
     private void collect(View v, float x) {
@@ -750,6 +794,7 @@ final class PixelLockscreen implements ViewTreeObserver.OnPreDrawListener, ViewT
         for (Transform label : labels) label.restore();
         resetSmall();
         large.restore();
+        largeDate.restore();
     }
 
     // Burn-in and transition controllers own translation and scale on every frame.

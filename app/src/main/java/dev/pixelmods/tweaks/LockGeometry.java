@@ -12,7 +12,7 @@ final class LockGeometry {
         bottom = sensor - 16 * dp;
         float start = inset + 8 * dp;
         float reserve = shelf + (media > 0 ? media + 12 * dp : 0);
-        float a = row > 0 ? clamp(13 * dp + dateGap, 8 * dp, 24 * dp) : 0;
+        float a = row > 0 ? clamp(12 * dp + dateGap, 8 * dp, 24 * dp) : 0;
         float b = card > 0 ? clamp(14 * dp + cardGap, 6 * dp, 32 * dp) : 0;
         float c = clamp(12 * dp + listGap, 8 * dp, 36 * dp);
         float available = bottom - start - reserve - a - b - c;
@@ -23,6 +23,17 @@ final class LockGeometry {
         clockTop = rowTop + row * scale + a;
         cardTop = clockTop + clock * scale + b;
         stackTop = cardTop + card * scale + c;
+        return true;
+    }
+
+    boolean fitLarge(float dp, float top, float sensor, float row, float height, float desired, float extra) {
+        bottom = sensor - 24 * dp;
+        float gap = row > 0 ? clamp(12 * dp + extra, 8 * dp, 24 * dp) : 0;
+        float room = bottom - top - row - gap;
+        if (height <= 0 || room <= 0) return false;
+        scale = Math.min(desired, room / height);
+        rowTop = top + (room - height * scale) * .5f;
+        clockTop = rowTop + row + gap;
         return true;
     }
 

@@ -30,7 +30,19 @@ public class LockGeometryTest {
             assertEquals(width - x, x + content * scale, .001f);
             LockGeometry g = new LockGeometry();
             assertTrue(g.fit(3.5f, 144, 2239, 0, 123, 544, 280, 0, 189, 0, 0, 0));
-            assertEquals(13 * 3.5f, g.clockTop - g.rowTop - 123 * g.scale, .001f);
+            assertEquals(12 * 3.5f, g.clockTop - g.rowTop - 123 * g.scale, .001f);
+        }
+    }
+
+    @Test public void largeClockFitsBetweenSmartspaceAndSensor() {
+        for (float top : new float[]{252, 592, 680})
+        for (float row : new float[]{0, 102, 150}) {
+            LockGeometry g = new LockGeometry();
+            assertTrue(g.fitLarge(3.5f, top, 2239, row, 1080, 1.28f, 0));
+            assertTrue(g.scale > 1);
+            assertTrue(g.rowTop >= top - .001f);
+            assertEquals(row > 0 ? 42 : 0, g.clockTop - g.rowTop - row, .001f);
+            assertTrue(g.clockTop + 1080 * g.scale <= 2155.01f);
         }
     }
 
