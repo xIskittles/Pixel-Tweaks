@@ -14,3 +14,5 @@ dependencyResolutionManagement {
 }
 rootProject.name = 'Pixel-Tweaks'
 include ':app'
+
+include ':dexflow'
