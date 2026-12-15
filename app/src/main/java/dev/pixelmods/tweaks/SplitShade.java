@@ -34,8 +34,13 @@ final class SplitShade {
     private static void finishDrop(boolean commit) {
         ValueAnimator a = ValueAnimator.ofFloat(progress, commit ? 1f : 0f);
         animator = a;
-        a.setDuration(180 + Math.round(130 * Math.abs(progress - (commit ? 1 : 0))));
-        a.setInterpolator(new android.view.animation.DecelerateInterpolator());
+        long motion = 180 + Math.round(130 * Math.abs(progress - (commit ? 1 : 0)));
+        long duration = commit && reveal != null ? reveal.settleDuration(motion) : motion;
+        a.setDuration(duration);
+        a.setInterpolator(t -> {
+            float remaining = Math.max(0, 1 - t * duration / motion);
+            return 1 - remaining * remaining;
+        });
         a.addUpdateListener(v -> drop((float)v.getAnimatedValue()));
         a.addListener(new android.animation.AnimatorListenerAdapter() {
             @Override public void onAnimationEnd(android.animation.Animator v) {

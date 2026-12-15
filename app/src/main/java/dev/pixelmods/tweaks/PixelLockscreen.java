@@ -539,12 +539,13 @@ final class PixelLockscreen implements ViewTreeObserver.OnPreDrawListener, ViewT
         // A RenderNode animation matrix also scales the native burn-in
         // translations. Keep the system shift exactly once on both axes,
         // so the gaps stay constant as the AOD offset changes each minute.
+        float drift = faceOffset(dp, time.getAlpha() * time.getTransitionAlpha(), false);
         if (row == null) date.restore();
         else date.place(row, center + (1 - dx * k) * row.getTranslationX(),
-                geometry.rowTop - rowH * k * .20f + (1 - dy * k) * row.getTranslationY(),
+                geometry.rowTop + drift - rowH * k * .20f + (1 - dy * k) * row.getTranslationY(),
                 (bounds[0] + bounds[1]) / 2, dx * k, dy * k);
         clock.place(time, center + (1 - sx * k) * time.getTranslationX(),
-                geometry.clockTop - clockH * k * .21f + (1 - sy * k) * time.getTranslationY(),
+                geometry.clockTop + drift - clockH * k * .21f + (1 - sy * k) * time.getTranslationY(),
                 time.getWidth() / 2f, sx * k, sy * k);
         // The small face enters from below on AOD. Keep the card below its
         // moving baseline until the native clock translation has settled.
@@ -670,12 +671,13 @@ final class PixelLockscreen implements ViewTreeObserver.OnPreDrawListener, ViewT
         float doze = clamp(XposedHelpers.getFloatField(
                 XposedHelpers.getObjectField(stack, "mAmbientState"), "mDozeAmount"), 0, 1);
         float fontInset = big.getHeight() * sy * (.046f + .034f * doze);
+        float drift = faceOffset(dp, big.getAlpha() * big.getTransitionAlpha(), true);
         large.place(big, center + (1 - sx) * big.getTranslationX(),
-                largeGeometry.clockTop - fontInset + (1 - sy) * big.getTranslationY(),
+                largeGeometry.clockTop + drift - fontInset + (1 - sy) * big.getTranslationY(),
                 big.getWidth() * .5f, sx, sy);
         if (row == null) largeDate.restore();
         else largeDate.place(row, center + (1 - dx) * row.getTranslationX(),
-                largeGeometry.rowTop + (1 - dy) * row.getTranslationY(),
+                largeGeometry.rowTop + drift + (1 - dy) * row.getTranslationY(),
                 (bounds[0] + bounds[1]) * .5f, dx, dy);
     }
 

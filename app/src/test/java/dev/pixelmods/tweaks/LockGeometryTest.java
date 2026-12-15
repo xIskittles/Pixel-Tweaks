@@ -30,7 +30,7 @@ public class LockGeometryTest {
             assertEquals(width - x, x + content * scale, .001f);
             LockGeometry g = new LockGeometry();
             assertTrue(g.fit(3.5f, 144, 2239, 0, 123, 544, 280, 0, 189, 0, 0, 0));
-            assertEquals(12 * 3.5f, g.clockTop - g.rowTop - 123 * g.scale, .001f);
+            assertEquals(11 * 3.5f, g.clockTop - g.rowTop - 123 * g.scale, .001f);
         }
     }
 
@@ -41,9 +41,21 @@ public class LockGeometryTest {
             assertTrue(g.fitLarge(3.5f, top, 2239, row, 1080, 1.28f, 0));
             assertTrue(g.scale > 1);
             assertTrue(g.rowTop >= top - .001f);
-            assertEquals(row > 0 ? 42 : 0, g.clockTop - g.rowTop - row, .001f);
+            assertEquals(row > 0 ? 38.5f : 0, g.clockTop - g.rowTop - row, .001f);
             assertTrue(g.clockTop + 1080 * g.scale <= 2155.01f);
         }
+    }
+
+    @Test public void clockMotionIsBoundedAndReversible() {
+        float previous = 35;
+        for (int i = 0; i <= 100; i++) {
+            float alpha = i / 100f;
+            float offset = LockGeometry.faceOffset(3.5f, alpha, false);
+            assertTrue(offset <= previous && offset >= 0);
+            assertEquals(-offset, LockGeometry.faceOffset(3.5f, alpha, true), .001f);
+            previous = offset;
+        }
+        assertEquals(0, previous, 0);
     }
 
     @Test public void pixelStackFitsBeforeFingerprint() {
