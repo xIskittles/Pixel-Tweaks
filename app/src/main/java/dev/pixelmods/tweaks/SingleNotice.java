@@ -40,7 +40,7 @@ final class SingleNotice extends Drawable {
             clear();
             return 0;
         }
-        int extra = Math.round(22 * dp);
+        int extra = Math.round(46 * dp);
         if (background != bg || width != original) {
             clear();
             original = width;

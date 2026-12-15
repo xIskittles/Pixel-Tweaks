@@ -34,13 +34,8 @@ final class SplitShade {
     private static void finishDrop(boolean commit) {
         ValueAnimator a = ValueAnimator.ofFloat(progress, commit ? 1f : 0f);
         animator = a;
-        long motion = 180 + Math.round(130 * Math.abs(progress - (commit ? 1 : 0)));
-        long duration = commit && reveal != null ? reveal.settleDuration(motion) : motion;
-        a.setDuration(duration);
-        a.setInterpolator(t -> {
-            float remaining = Math.max(0, 1 - t * duration / motion);
-            return 1 - remaining * remaining;
-        });
+        a.setDuration(180 + Math.round(130 * Math.abs(progress - (commit ? 1 : 0))));
+        a.setInterpolator(new android.view.animation.DecelerateInterpolator());
         a.addUpdateListener(v -> drop((float)v.getAnimatedValue()));
         a.addListener(new android.animation.AnimatorListenerAdapter() {
             @Override public void onAnimationEnd(android.animation.Animator v) {
@@ -277,6 +272,18 @@ final class SplitShade {
     static void install(ClassLoader cl, Consumer<Object> ready) {
         Class<?> controller = findClassIfExists(PKG + "NotificationPanelViewController", cl);
         if (controller == null) return;
+        // SystemUI normally launches every row from the collapsed QS shelf.
+        // Apply its destination layout directly while our reveal owns the stack.
+        Class<?> rowState = findClassIfExists(
+                "com.android.systemui.statusbar.notification.stack.ExpandableViewState", cl);
+        if (rowState != null) XposedBridge.hookAllMethods(rowState, "animateTo", new XC_MethodHook() {
+            @Override protected void beforeHookedMethod(MethodHookParam p) {
+                if (reveal == null || p.args.length == 0 || !(p.args[0] instanceof View child)
+                        || !reveal.owns(child)) return;
+                callMethod(p.thisObject, "applyToView", child);
+                p.setResult(null);
+            }
+        });
         // During our reveal the carousel switches hosts underneath the fade.
         // Suppress only the simultaneous stock bounds animator for that handoff.
         Class<?> hierarchy = findClassIfExists(

@@ -563,7 +563,7 @@ final class PixelLockscreen implements ViewTreeObserver.OnPreDrawListener, ViewT
         // only after SystemUI finishes fading out the expanded notification.
         Object state = XposedHelpers.getObjectField(stack, "mAmbientState");
         float hide = XposedHelpers.getFloatField(state, "mHideAmount");
-        boolean pulse = doze > .95f && (hide < .999f || XposedHelpers.getBooleanField(state, "mPulsing"));
+        boolean pulse = doze > .95f && (hide < doze - .01f || XposedHelpers.getBooleanField(state, "mPulsing"));
         pulseOffset = doze > .95f ? clearance + iconTop - geometry.stackTop
                 + (glance == null ? time.getTranslationY() : glance.getTranslationY()) : 0;
         guardPulse = doze > .95f;
@@ -581,10 +581,33 @@ final class PixelLockscreen implements ViewTreeObserver.OnPreDrawListener, ViewT
         }
         positionStack(slot, media != null, mediaCard);
         centerShelf(pill);
+        bridgeCapsule(pill, icons, iconTop + clearance, doze, pulse);
         if (movedShelf) {
             float gap = pill.getTranslationY() > geometry.stackTop - appliedStackY + 12 * dp ? 6 * dp : 0;
             shelfGap.place(pill, pill.getLeft(), pill.getTop() + gap, 0, 1, 1);
         }
+    }
+
+    private final CapsuleBridge bridge = new CapsuleBridge();
+
+    private void bridgeCapsule(View pill, ViewGroup icons, float top, float doze, boolean pulse) {
+        if (pulse || doze <= 0 || pill == null || icons == null || holdingList) {
+            bridge.clear();
+            return;
+        }
+        float ambientAlpha = icons.getVisibility() == View.VISIBLE ? icons.getAlpha() : 0;
+        float missing = clamp(1 - ambientAlpha, 0, 1);
+        if (missing < .015f || doze >= 1 && ambientAlpha == 0) {
+            bridge.clear();
+            return;
+        }
+        ViewGroup source = null;
+        if (pill instanceof ViewGroup group) {
+            for (int i = 0; i < group.getChildCount(); i++)
+                if (group.getChildAt(i) instanceof ViewGroup child &&
+                        child.getClass().getName().endsWith("NotificationShelfIconContainer")) source = child;
+        }
+        bridge.update(root, pill, source, icons, top, doze, missing);
     }
 
     private final android.graphics.drawable.GradientDrawable rim = new android.graphics.drawable.GradientDrawable();
@@ -620,7 +643,7 @@ final class PixelLockscreen implements ViewTreeObserver.OnPreDrawListener, ViewT
         float cy = iconTop + 22 * dp;
         if (count > 0) aod.place(icons, center, cy - icons.getHeight()/2f, middle, 1, 1);
         if (count == 0) { aod.restore(); clearRim(); return; }
-        float halfWidth = Math.max(32 * dp, (right - left) / 2 + 11 * dp);
+        float halfWidth = Math.max((count == 1 ? 44 : 32) * dp, (right - left) / 2 + 11 * dp);
         if (rimHost != root) {
             clearRim();
             rimHost = root;
@@ -844,6 +867,7 @@ final class PixelLockscreen implements ViewTreeObserver.OnPreDrawListener, ViewT
     }
 
     private void releaseList() {
+        bridge.clear();
         guardPulse = false;
         restoreClip();
         if (movedStack && stack != null && stack.getTranslationY() == appliedStackY)

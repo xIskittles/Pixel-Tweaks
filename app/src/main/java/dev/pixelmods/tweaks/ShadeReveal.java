@@ -8,7 +8,6 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewTreeObserver;
 import android.graphics.Matrix;
-import static de.robv.android.xposed.XposedHelpers.*;
 
 /** Reveal the live notification shade from top to bottom. Only the outgoing
  * QS frame is held in memory. The shared header stays live and stationary. */
@@ -19,28 +18,15 @@ final class ShadeReveal {
     private final Matrix priorMatrix;
     private final ViewTreeObserver.OnDrawListener drawing = this::alignList;
     private float fraction;
-    private boolean trackRows = true;
+    boolean owns(View child) {
+        return !done && stack != null && child.getParent() == stack;
+    }
 
     private void alignList() {
         if (done || layers[1] == null) return;
-        float delta = 0;
-        // The native QS collapse springs the rows from the shelf toward their
-        // target. Compensate on the container without touching row animators.
-        if (stack != null && trackRows) {
-            for (int i = 0; i < stack.getChildCount(); i++) {
-                View row = stack.getChildAt(i);
-                if (row.getVisibility() != View.VISIBLE ||
-                        !row.getClass().getName().endsWith(".ExpandableNotificationRow")) continue;
-                try {
-                    Object state = getObjectField(row, "mViewState");
-                    if (state != null) delta = getFloatField(state, "mYTranslation") - row.getTranslationY();
-                } catch (RuntimeException | LinkageError unsupported) { trackRows = false; }
-                break;
-            }
-        }
         float density = window.getResources().getDisplayMetrics().density;
-        float entry = 1 - smooth(fraction / .56f);
-        float offset = delta - 74 * density * entry;
+        // The finger controls a single top-down reveal. No spring or reverse travel.
+        float offset = -104 * density * (1 - smooth(fraction / .64f));
         View list = layers[1];
         slide.set(priorMatrix);
         slide.postTranslate(0, offset);
@@ -136,12 +122,6 @@ final class ShadeReveal {
     private boolean done;
     private View find(String id) {
         return window.findViewById(window.getResources().getIdentifier(id, "id", "com.android.systemui"));
-    }
-
-    long settleDuration(long requested) {
-        // Fast flicks can finish before the native stack spring. Keep the
-        // compensating matrix for that tail without slowing the reveal edge.
-        return Math.max(requested, 450 - (android.os.SystemClock.uptimeMillis() - started));
     }
 
     void move(float f) {
