@@ -156,6 +156,24 @@ final class HomeWidgets {
         }
     }
 
+    // RemoteViews can leave the action containers transparent. Draw behind
+    // the ImageButton so its native ripple and click target stay intact.
+    private static final class ActionSurface extends android.graphics.drawable.ColorDrawable {
+        ActionSurface(int color) { super(color); }
+    }
+
+    private static void actionSurface(View box) {
+        int mode = box.getResources().getConfiguration().uiMode;
+        boolean dark = (mode & android.content.res.Configuration.UI_MODE_NIGHT_MASK)
+                == android.content.res.Configuration.UI_MODE_NIGHT_YES;
+        int color = dark ? 0x36ffffff : 0x26000000;
+        if (box.getBackground() instanceof ActionSurface surface) {
+            if (surface.getColor() != color) surface.setColor(color);
+        } else {
+            box.setBackground(new ActionSurface(color));
+        }
+    }
+
     static void actions(ViewGroup host) {
         ViewGroup row = find(host, "quick_action_single_row");
         if (row == null || row.getWidth() < 310 * host.getResources().getDisplayMetrics().density) return;
@@ -192,6 +210,7 @@ final class HomeWidgets {
             if (!id.equals("button_mic_container") && !id.equals("button_camera_container")
                     && !id.equals("button_conversation_container")) continue;
             View button = box.getChildAt(0);
+            actionSurface(box);
             if (box.getOutlineProvider() != CIRCLE) box.setOutlineProvider(CIRCLE);
             if (!box.getClipToOutline()) box.setClipToOutline(true);
             if (box.getVisibility() != View.VISIBLE) box.setVisibility(View.VISIBLE);
