@@ -20,7 +20,8 @@ final class ViewedNotice extends Drawable {
             limit = width;
             paint.setTextSize(13 * dp);
             paint.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-            label = android.text.TextUtils.ellipsize(value, paint, width,
+            label = android.text.TextUtils.ellipsize(
+                    value.replace('\n', ' ').replace('\r', ' ').trim(), paint, width,
                     android.text.TextUtils.TruncateAt.END).toString();
             textWidth = paint.measureText(label);
             invalidateSelf();

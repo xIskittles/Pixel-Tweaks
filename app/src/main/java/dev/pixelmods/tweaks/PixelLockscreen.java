@@ -523,7 +523,7 @@ final class PixelLockscreen implements ViewTreeObserver.OnPreDrawListener, ViewT
         shelfName = hidden == 1 && (rows > 1 || !noContentAbove)
                 ? (String)XposedHelpers.getObjectField(inShelf, "mAppName") : null;
         if (shelfName != null && shelfName.trim().isEmpty()) shelfName = null;
-        ambientName = !noContentAbove && rows == 1
+        ambientName = rows == 1 && !viewed
                 ? (String)XposedHelpers.getObjectField(firstRow, "mAppName") : null;
         boolean mediaCard = glance != null && mediaId != 0 && shown(glance.findViewById(mediaId));
         float shelfH = pill != null && pill.getHeight() > 0 ? pill.getHeight() : 48 * dp;
