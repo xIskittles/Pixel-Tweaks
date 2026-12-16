@@ -159,6 +159,26 @@ final class HomeWidgets {
     static void actions(ViewGroup host) {
         ViewGroup row = find(host, "quick_action_single_row");
         if (row == null || row.getWidth() < 310 * host.getResources().getDisplayMetrics().density) return;
+        // The compact Translate layout centres a fixed-height background inside the cell.
+        // Match the visible icon inset and let the surface reach the label baseline.
+        float density = host.getResources().getDisplayMetrics().density;
+        if (row.getParent() instanceof View background && background.getId() == android.R.id.background
+                && background.getLayoutParams() instanceof android.widget.FrameLayout.LayoutParams lp
+                && host.getHeight() <= 110 * density && host.getHeight() >= 82 * density) {
+            int inset = Math.round(5 * density);
+            if (lp.height != ViewGroup.LayoutParams.MATCH_PARENT || lp.topMargin != inset || lp.bottomMargin != 0) {
+                lp.gravity = android.view.Gravity.TOP | android.view.Gravity.CENTER_HORIZONTAL;
+                lp.height = ViewGroup.LayoutParams.MATCH_PARENT;
+                lp.topMargin = inset;
+                lp.bottomMargin = 0;
+                background.setLayoutParams(lp);
+            }
+            if (row.getLayoutParams() instanceof android.widget.FrameLayout.LayoutParams line
+                    && line.gravity != android.view.Gravity.CENTER) {
+                line.gravity = android.view.Gravity.CENTER;
+                row.setLayoutParams(line);
+            }
+        }
         for (int i = 0; i < row.getChildCount(); i++) {
             if (!(row.getChildAt(i) instanceof ViewGroup box) || box.getChildCount() == 0) continue;
             String id = name(box);

@@ -25,6 +25,16 @@ final class LauncherDock {
                 ((View)param.thisObject).addOnLayoutChangeListener(CENTER_DOTS);
             }
         });
+        Class<?> pages = findClassIfExists("com.android.launcher3.pageindicators.PageIndicatorDots", cl);
+        if (pages != null) XposedBridge.hookAllConstructors(pages, new XC_MethodHook() {
+            @Override protected void afterHookedMethod(MethodHookParam param) {
+                ((View)param.thisObject).addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
+                    if (v.getParent() instanceof View parent
+                            && parent.getClass().getName().endsWith(".PageIndicatorDotsWithArrows"))
+                        v.setTranslationY(-1.5f * v.getResources().getDisplayMetrics().density);
+                });
+            }
+        });
         Class<?> hotseat = findClass("com.android.launcher3.Hotseat", cl);
         XposedBridge.hookAllMethods(hotseat, "onLayout", new XC_MethodHook() {
             @Override protected void afterHookedMethod(MethodHookParam param) {
