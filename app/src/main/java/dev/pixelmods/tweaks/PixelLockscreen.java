@@ -38,6 +38,43 @@ final class PixelLockscreen implements ViewTreeObserver.OnPreDrawListener, ViewT
     }
 
     private View currentMedia;
+    private long attachedAt;
+    private boolean ambientPlayer, pulsing;
+    private final android.util.ArrayMap<View, Float> covered = new android.util.ArrayMap<>();
+
+    private void cover(View view) {
+        float alpha = view.getTransitionAlpha();
+        if (alpha == 0) return;
+        covered.put(view, alpha);
+        view.setTransitionAlpha(0);
+    }
+
+    private void reveal(int index) {
+        View view = covered.keyAt(index);
+        float alpha = covered.removeAt(index);
+        if (view.getTransitionAlpha() == 0) view.setTransitionAlpha(alpha);
+    }
+
+    // Only mask overlapping surfaces while the native stack catches up with the
+    // media host. Keep SystemUI's own alpha, entry lifetime and shelf icons intact.
+    private void guardSurfaces() {
+        boolean player = shown(currentMedia) && currentMedia.getParent() == stack;
+        float bottom = player ? currentMedia.getY() + currentMedia.getHeight() : 0;
+        for (int i = covered.size() - 1; i >= 0; i--) {
+            View v = covered.keyAt(i);
+            if (v.getParent() != stack || !(v == currentMedia ? ambientPlayer :
+                    v == shelf ? pulsing : player && v.getClass().getName().endsWith(".ExpandableNotificationRow")
+                    && v.getY() < bottom)) reveal(i);
+        }
+        if (pulsing && shelf != null) cover(shelf);
+        if (!player) return;
+        if (ambientPlayer) cover(currentMedia);
+        for (int i = 0; i < stack.getChildCount(); i++) {
+            View child = stack.getChildAt(i);
+            if (shown(child) && child.getY() < bottom &&
+                    child.getClass().getName().endsWith(".ExpandableNotificationRow")) cover(child);
+        }
+    }
     private float lastDoze;
     private long wakeStart;
     private boolean guardPulse, holdingList;
@@ -111,6 +148,7 @@ final class PixelLockscreen implements ViewTreeObserver.OnPreDrawListener, ViewT
                 "com.android.systemui.keyguard.ui.view.KeyguardRootView", cl);
         if (keyguard == null) return;
         ViewedNotice.install(cl);
+        ClockSettle.install(cl);
         installPaging(cl);
         // Pixel chooses the vertical layout when there is no next alarm.
         // Keep the small clock row horizontal before it measures its children.
@@ -353,9 +391,15 @@ final class PixelLockscreen implements ViewTreeObserver.OnPreDrawListener, ViewT
         if (failed) return;
         if (holdingList && stack != null && stack.getTransitionAlpha() != listAlpha)
             stack.setTransitionAlpha(listAlpha);
-        if (placeholder == null) return;
         try {
+            // The shelf width animator can run after our pre-draw callback.
+            // Re-read the width before the first expanded frame is submitted.
+            if (placeholder == null) {
+                if (movedShelf && shelf != null && stack != null && !locked(stack)) centerShelf(shelf);
+                return;
+            }
             Object state = XposedHelpers.getObjectField(stack, "mAmbientState");
+            guardSurfaces();
             int padding = XposedHelpers.getIntField(state, "mTopPadding");
             if (!movedStack || stack.getTranslationY() != appliedStackY)
                 oldStackY = stack.getTranslationY();
@@ -363,14 +407,21 @@ final class PixelLockscreen implements ViewTreeObserver.OnPreDrawListener, ViewT
             // During the native clock change the top padding and the first visible
             // child can update on different frames. Anchor to the actual child.
             float anchor = padding;
-            if (listStart != 0 && android.os.SystemClock.uptimeMillis() - listStart < 850) {
+            if (guardPulse || android.os.SystemClock.uptimeMillis() - attachedAt < 450 || (listStart != 0 && android.os.SystemClock.uptimeMillis() - listStart < 850)) {
+                float pulseTop = Float.MAX_VALUE;
                 for (int i = 0; i < stack.getChildCount(); i++) {
                     View child = stack.getChildAt(i);
                     if (!shown(child)) continue;
                     String type = child.getClass().getName();
-                    if (type.endsWith(".MediaContainerView") || type.endsWith(".ExpandableNotificationRow"))
+                    boolean row = type.endsWith(".ExpandableNotificationRow");
+                    if (guardPulse && row && !XposedHelpers.getBooleanField(child, "mInShelf"))
+                        pulseTop = Math.min(pulseTop, child.getY());
+                    if (type.endsWith(".MediaContainerView") || row)
                         anchor = Math.min(anchor, child.getY());
                 }
+                // During a pulse the row can move either side of the padding.
+                // Keep its top aligned to the same point as the compact icons.
+                if (pulseTop != Float.MAX_VALUE) anchor = pulseTop;
             }
             long elapsed = android.os.SystemClock.uptimeMillis() - wakeStart;
             if (currentMedia != null && elapsed < 1100 && currentMedia.getParent() == stack) {
@@ -572,8 +623,7 @@ final class PixelLockscreen implements ViewTreeObserver.OnPreDrawListener, ViewT
         // translations. Keep the system shift exactly once on both axes,
         // so the gaps stay constant as the AOD offset changes each minute.
         float drift = faceOffset(dp, time.getAlpha() * time.getTransitionAlpha(), false);
-        if (row == null) date.restore();
-        else date.place(row, center + (1 - dx * k) * row.getTranslationX(),
+        if (row != null) date.place(row, center + (1 - dx * k) * row.getTranslationX(),
                 geometry.rowTop + drift - rowH * k * .20f + (1 - dy * k) * row.getTranslationY(),
                 (bounds[0] + bounds[1]) / 2, dx * k, dy * k);
         clock.place(time, center + (1 - sx * k) * time.getTranslationX(),
@@ -599,6 +649,11 @@ final class PixelLockscreen implements ViewTreeObserver.OnPreDrawListener, ViewT
         pulseOffset = doze > .95f ? clearance + iconTop - geometry.stackTop
                 + (glance == null ? time.getTranslationY() : glance.getTranslationY()) : 0;
         guardPulse = doze > .95f;
+        pulsing = pulse;
+        // On Pixel the ambient player is a BcSmartspaceCard, without a
+        // media_controls child. The full player otherwise jumps down one slot
+        // while Smartspace is fading in above it.
+        ambientPlayer = glance != null && doze > .02f;
         boolean mediaWake = currentMedia != null && doze > .01f
                 && android.os.SystemClock.uptimeMillis() - wakeStart < 850;
         if ((pulse || mediaWake) && icons != null) {
@@ -752,14 +807,15 @@ final class PixelLockscreen implements ViewTreeObserver.OnPreDrawListener, ViewT
         large.place(big, center + (1 - sx) * big.getTranslationX(),
                 largeGeometry.clockTop + drift - fontInset + (1 - sy) * big.getTranslationY(),
                 big.getWidth() * .5f, sx, sy);
-        if (row == null) largeDate.restore();
-        else largeDate.place(row, center + (1 - dx) * row.getTranslationX(),
+        if (row != null) largeDate.place(row, center + (1 - dx) * row.getTranslationX(),
                 largeGeometry.rowTop + drift + (1 - dy) * row.getTranslationY(),
                 (bounds[0] + bounds[1]) * .5f, dx, dy);
     }
 
     private void collect(View v, float x) {
-        if (!shown(v)) return;
+        // The parent fades before its children during clock changes. Keep measuring
+        // the row until it leaves layout, including the final translucent frames.
+        if (v.getVisibility() != View.VISIBLE || v.getWidth() <= 0) return;
         if (v instanceof TextView) {
             TextView t = (TextView) v;
             if (t.length() == 0 && t.getCompoundPaddingLeft() == t.getPaddingLeft()
@@ -783,6 +839,7 @@ final class PixelLockscreen implements ViewTreeObserver.OnPreDrawListener, ViewT
         }
         boolean changed = placeholder != slot || top != appliedTop || bottom != appliedBottom
                 || solo != budget.solo || player != budget.player || mediaCard != budget.mediaCard;
+        if (placeholder != slot) attachedAt = android.os.SystemClock.uptimeMillis();
         placeholder = slot;
         appliedTop = top;
         appliedBottom = bottom;
@@ -958,7 +1015,8 @@ final class PixelLockscreen implements ViewTreeObserver.OnPreDrawListener, ViewT
         caption.clear();
         ambientCaption.clear();
         bridge.clear();
-        guardPulse = false;
+        guardPulse = pulsing = ambientPlayer = false;
+        while (!covered.isEmpty()) reveal(covered.size() - 1);
         restoreClip();
         if (movedStack && stack != null && stack.getTranslationY() == appliedStackY)
             stack.setTranslationY(oldStackY);
