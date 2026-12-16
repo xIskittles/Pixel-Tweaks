@@ -30,8 +30,8 @@ final class SingleNotice extends Drawable {
         }
     };
 
-    int update(View bg, boolean right) {
-        int width = Math.min(bg.getWidth(), Math.round(WIDTH_DP * bg.getResources().getDisplayMetrics().density));
+    int update(View bg, boolean right, int widthDp) {
+        int width = Math.min(bg.getWidth(), Math.round(widthDp * bg.getResources().getDisplayMetrics().density));
         int left = right ? bg.getWidth() - width : 0;
         if (background == bg && getBounds().left == left && getBounds().width() == width
                 && getBounds().height() == bg.getHeight()) return width;
