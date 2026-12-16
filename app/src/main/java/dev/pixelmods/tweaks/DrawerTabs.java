@@ -18,7 +18,10 @@ final class DrawerTabs {
     private boolean armed, dragging;
     private int origin;
     private ValueAnimator motion;
-    private Runnable unpin;
+    private ValueAnimator stripMotion;
+    private HorizontalScrollView controlled;
+    private boolean movingStrip;
+    private final Runnable releaseStrip = this::releaseStrip;
 
     private DrawerTabs(ViewGroup view) {
         drawer = view;
@@ -28,6 +31,15 @@ final class DrawerTabs {
     static void install(ClassLoader cl) {
         Class<?> container = findClassIfExists("com.android.launcher3.allapps.ActivityAllAppsContainerView", cl);
         if (container == null) return;
+        // Filter only automatic scrolling of the current category strip during a swipe.
+        XC_MethodHook scroll = new XC_MethodHook() {
+            @Override protected void beforeHookedMethod(MethodHookParam p) {
+                if (getAdditionalInstanceField(p.thisObject, KEY) instanceof DrawerTabs state
+                        && state.controlled == p.thisObject && !state.movingStrip) p.setResult(null);
+            }
+        };
+        for (String method : new String[]{"smoothScrollTo", "smoothScrollBy", "scrollTo"})
+            XposedBridge.hookAllMethods(HorizontalScrollView.class, method, scroll);
         Class<?> pages = findClassIfExists("com.android.launcher3.PagedView", cl);
         if (pages != null) XposedBridge.hookAllMethods(pages, "snapToPage", new XC_MethodHook() {
             @Override protected void beforeHookedMethod(MethodHookParam p) {
@@ -108,7 +120,7 @@ final class DrawerTabs {
         int action = e.getActionMasked();
         if (action == MotionEvent.ACTION_DOWN) {
             if (motion != null && motion.isStarted()) motion.end();
-            if (unpin != null) unpin.run();
+            if (controlled != null && yInStrip(e)) releaseStrip();
             dragging = false;
             x = e.getX();
             y = e.getY();
@@ -182,7 +194,7 @@ final class DrawerTabs {
     private void select(int index) {
         View target = tabs.getChildAt(index);
         if (target == null) return;
-        keepVisibleTabStill(target);
+        alignStrip(target);
         // Work's own click clears the personal filter and changes profile.
         // Preselecting that page would cause two competing profile updates.
         boolean work = index == 1 && "apps_list_view_work".equals(workPageId());
@@ -194,24 +206,44 @@ final class DrawerTabs {
 
     }
 
-    // PL Enhanced recenters even fully visible chips on a profile change.
-    // Hold the original viewport until its smooth scroll finishes.
-    private void keepVisibleTabStill(View target) {
+    private boolean yInStrip(MotionEvent event) {
+        int[] location = new int[2];
+        controlled.getLocationOnScreen(location);
+        return event.getRawY() >= location[1] && event.getRawY() < location[1] + controlled.getHeight();
+    }
+
+    private void releaseStrip() {
+        if (controlled == null) return;
+        controlled.removeCallbacks(releaseStrip);
+        removeAdditionalInstanceField(controlled, KEY);
+        if (stripMotion != null) stripMotion.cancel();
+        controlled = null;
+    }
+
+    private void alignStrip(View target) {
+        releaseStrip();
         if (!(tabs.getParent() instanceof HorizontalScrollView strip)) return;
-        int left = strip.getScrollX();
-        if (target.getLeft() < left || target.getRight() > left + strip.getWidth()) return;
-        ViewTreeObserver observer = strip.getViewTreeObserver();
-        ViewTreeObserver.OnPreDrawListener pin = () -> {
-            if (strip.getScrollX() != left) strip.scrollTo(left, 0);
-            return true;
-        };
-        observer.addOnPreDrawListener(pin);
-        unpin = () -> {
-            if (observer.isAlive()) observer.removeOnPreDrawListener(pin);
-            strip.removeCallbacks(unpin);
-            unpin = null;
-        };
-        strip.postDelayed(unpin, 350);
+        int width = strip.getWidth();
+        if (width <= 0) return;
+        int range = Math.max(0, tabs.getWidth() - width);
+        int start = strip.getScrollX();
+        int end = (target.getLeft() + target.getRight() - width) / 2;
+        // Don't nudge the first or last group for a near-centred chip.
+        if (end < width / 12) end = 0;
+        else if (end > range - width / 12) end = range;
+        controlled = strip;
+        setAdditionalInstanceField(strip, KEY, this);
+        strip.postDelayed(releaseStrip, 300);
+        if (start == end) return;
+        stripMotion = ValueAnimator.ofInt(start, end);
+        stripMotion.setDuration(210);
+        stripMotion.setInterpolator(new android.view.animation.PathInterpolator(.25f, 0f, .2f, 1f));
+        stripMotion.addUpdateListener(anim -> {
+            movingStrip = true;
+            try { strip.scrollTo((Integer)anim.getAnimatedValue(), 0); }
+            finally { movingStrip = false; }
+        });
+        stripMotion.start();
     }
 
     private String workPageId() {
