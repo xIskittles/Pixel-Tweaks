@@ -20,7 +20,7 @@ final class SingleNotice extends Drawable {
         invalidateSelf();
     }
 
-    static final int WIDTH_DP = 172;
+    static final int WIDTH_DP = 204;
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private ViewOutlineProvider previous;
     private boolean wasClipped;
