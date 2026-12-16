@@ -16,6 +16,8 @@ final class LauncherDock {
         if (!(v.getParent() instanceof View card) || card.getWidth() == 0 || r <= l) return;
         float middle = (r - l + v.getPaddingLeft() - v.getPaddingRight()) / 2f;
         v.setTranslationX(card.getWidth() / 2f - l - middle);
+        float inset = 9 * v.getResources().getDisplayMetrics().density;
+        v.setTranslationY(Math.min(0, card.getHeight() - b - inset));
     };
 
     // The launcher scales the entire Smartspace pager to fit one cell.
@@ -40,13 +42,16 @@ final class LauncherDock {
                 ViewGroup card = (ViewGroup)param.thisObject;
                 if (!(card.getParent() instanceof View parent)
                         || !parent.getClass().getName().endsWith(".qsb.SmartspaceViewContainer")) return;
-                android.view.ViewTreeObserver.OnGlobalLayoutListener listener = () -> fitPages(card);
-                card.getViewTreeObserver().addOnGlobalLayoutListener(listener);
+                android.view.ViewTreeObserver.OnPreDrawListener listener = () -> {
+                    if (card.isShown()) fitPages(card);
+                    return true;
+                };
+                card.getViewTreeObserver().addOnPreDrawListener(listener);
                 card.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
                     public void onViewAttachedToWindow(View v) {}
                     public void onViewDetachedFromWindow(View v) {
                         if (v.getViewTreeObserver().isAlive())
-                            v.getViewTreeObserver().removeOnGlobalLayoutListener(listener);
+                            v.getViewTreeObserver().removeOnPreDrawListener(listener);
                         v.removeOnAttachStateChangeListener(this);
                     }
                 });
