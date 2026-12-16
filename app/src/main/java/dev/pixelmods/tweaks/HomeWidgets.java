@@ -8,6 +8,11 @@ import android.widget.TextView;
 
 final class HomeWidgets {
     private static final String[] DAYS = {"Пн","Вт","Ср","Чт","Пт","Сб","Вс"};
+    private static final ViewOutlineProvider PILL = new ViewOutlineProvider() {
+        @Override public void getOutline(View v, Outline o) {
+            o.setRoundRect(0, 0, v.getWidth(), v.getHeight(), v.getHeight() / 2f);
+        }
+    };
     private static final ViewOutlineProvider CIRCLE = new ViewOutlineProvider() {
         @Override public void getOutline(View v, Outline o) {
             int side = Math.min(v.getWidth(), v.getHeight());
@@ -87,7 +92,11 @@ final class HomeWidgets {
             String id = name(box);
             if (i == 0) {
                 ViewGroup search = find(box, "button_search");
-                if (search != null) fitLanguages(search);
+                if (search != null) {
+                    if (box.getOutlineProvider() != PILL) box.setOutlineProvider(PILL);
+                    if (!box.getClipToOutline()) box.setClipToOutline(true);
+                    fitLanguages(search);
+                }
             }
             if (!id.equals("button_mic_container") && !id.equals("button_camera_container")
                     && !id.equals("button_conversation_container")) continue;
