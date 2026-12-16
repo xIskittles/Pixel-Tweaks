@@ -50,7 +50,7 @@ final class CapsuleBridge extends Drawable {
         opacity = Math.round(255 * missing);
         float x = root.getWidth() * .5f + ambient.getTranslationX();
         float y = top + (24 - 2 * doze) * dp + ambient.getTranslationY();
-        float w = SingleNotice.WIDTH_DP * dp / 2;
+        float w = SingleNotice.widthDp(count) * dp / 2;
         float h = (24 - 5 * doze) * dp;
         setBounds(Math.round(x-w), Math.round(y-h), Math.round(x+w), Math.round(y+h));
         if (host == null) {

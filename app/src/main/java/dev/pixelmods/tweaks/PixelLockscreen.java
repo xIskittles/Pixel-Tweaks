@@ -500,7 +500,7 @@ final class PixelLockscreen implements ViewTreeObserver.OnPreDrawListener, ViewT
         WindowInsets insets = root.getRootWindowInsets();
         float inset = insets == null ? 32 * dp : insets.getInsetsIgnoringVisibility(
                 WindowInsets.Type.statusBars() | WindowInsets.Type.displayCutout()).top;
-        View media = null, pill = null, only = null;
+        View media = null, pill = null, firstRow = null;
         int rows = 0, hidden = 0;
         View inShelf = null;
         for (int i = 0; i < stack.getChildCount(); i++) {
@@ -509,7 +509,7 @@ final class PixelLockscreen implements ViewTreeObserver.OnPreDrawListener, ViewT
             if (n.endsWith(".NotificationShelf")) pill = child;
             if (n.endsWith(".ExpandableNotificationRow") && child.getVisibility() != View.GONE) {
                 rows++;
-                only = child;
+                if (firstRow == null) firstRow = child;
                 if (XposedHelpers.getBooleanField(child, "mInShelf")) {
                     hidden++;
                     inShelf = child;
@@ -518,13 +518,13 @@ final class PixelLockscreen implements ViewTreeObserver.OnPreDrawListener, ViewT
             if (n.endsWith(".MediaContainerView") && child.getVisibility() == View.VISIBLE
                     && child.getHeight() > 0) media = child;
         }
-        boolean solo = rows == 1 && media == null && glance == null;
-        viewed = solo && ViewedNotice.seen(only);
-        shelfName = !solo && hidden == 1 && ViewedNotice.seen(inShelf)
+        boolean noContentAbove = rows > 0 && media == null && glance == null;
+        viewed = noContentAbove && ViewedNotice.seen(firstRow);
+        shelfName = hidden == 1 && (rows > 1 || !noContentAbove)
                 ? (String)XposedHelpers.getObjectField(inShelf, "mAppName") : null;
-        if (shelfName != null && shelfName.isBlank()) shelfName = null;
-        ambientName = !solo && rows == 1 && ViewedNotice.seen(only)
-                ? (String)XposedHelpers.getObjectField(only, "mAppName") : null;
+        if (shelfName != null && shelfName.trim().isEmpty()) shelfName = null;
+        ambientName = !noContentAbove && rows == 1
+                ? (String)XposedHelpers.getObjectField(firstRow, "mAppName") : null;
         boolean mediaCard = glance != null && mediaId != 0 && shown(glance.findViewById(mediaId));
         float shelfH = pill != null && pill.getHeight() > 0 ? pill.getHeight() : 48 * dp;
         float content = measureRow(row);
@@ -613,16 +613,14 @@ final class PixelLockscreen implements ViewTreeObserver.OnPreDrawListener, ViewT
             restoreIcons();
             positionIcons(icons, center, iconTop + clearance);
         }
-        positionStack(slot, media != null, mediaCard, solo);
-        if (viewed && only.getVisibility() == View.VISIBLE && doze < 1 && !pulse) {
-            int actual = XposedHelpers.getIntField(only, "mActualHeight");
-            float y = only.getY() + actual + 20 * dp;
-            if (actual > 0 && y + appliedStackY + 5 * dp < geometry.bottom)
-                caption.update(stack, y, (1 - doze) * only.getAlpha(), dp);
-            else caption.clear();
+        positionStack(slot, media != null, mediaCard, noContentAbove && (rows == 1 || viewed));
+        if (viewed && firstRow instanceof ViewGroup card && card.getVisibility() == View.VISIBLE
+                && !XposedHelpers.getBooleanField(card, "mInShelf")) {
+            int actual = XposedHelpers.getIntField(card, "mActualHeight");
+            caption.show(card, actual, dp);
         } else caption.clear();
         centerShelf(pill);
-        bridgeCapsule(pill, icons, iconTop + clearance, doze, pulse || mediaWake || solo || shelfName != null);
+        bridgeCapsule(pill, icons, iconTop + clearance, doze, pulse || mediaWake || noContentAbove || shelfName != null);
         if (movedShelf) {
             float gap = pill.getTranslationY() > geometry.stackTop - appliedStackY + 12 * dp ? 6 * dp : 0;
             shelfGap.place(pill, pill.getLeft(), pill.getTop() + gap, 0, 1, 1);
@@ -632,7 +630,8 @@ final class PixelLockscreen implements ViewTreeObserver.OnPreDrawListener, ViewT
     private boolean viewed;
     private String shelfName, ambientName;
     private final ViewedNotice shelfCaption = new ViewedNotice();
-    private final ViewedNotice caption = new ViewedNotice(), ambientCaption = new ViewedNotice();
+    private final ViewedCard caption = new ViewedCard();
+    private final ViewedNotice ambientCaption = new ViewedNotice();
     private final CapsuleBridge bridge = new CapsuleBridge();
 
     private void bridgeCapsule(View pill, ViewGroup icons, float top, float doze, boolean pulse) {
@@ -690,12 +689,12 @@ final class PixelLockscreen implements ViewTreeObserver.OnPreDrawListener, ViewT
         String label = count == 1 ? (viewed ? "Просмотрено" : ambientName) : null;
         float labelWidth = label == null ? 0 : ambientCaption.fit(label, dp, 115 * dp);
         if (count > 0) {
-            float fit = Math.min(1, (SingleNotice.WIDTH_DP - 12) * dp / Math.max(1, right - left));
+            float fit = Math.min(1, (SingleNotice.widthDp(count) - 12) * dp / Math.max(1, right - left));
             aod.place(icons, center - (label == null ? 0 : (labelWidth + 8 * dp) / 2) + (1-fit)*icons.getTranslationX(),
                     cy - fit*icons.getHeight()/2f + (1-fit)*icons.getTranslationY(), middle, fit, fit);
         }
         if (count == 0) { aod.restore(); clearRim(); return; }
-        float halfWidth = label == null ? SingleNotice.WIDTH_DP * dp / 2 : (labelWidth + 62 * dp) / 2;
+        float halfWidth = label == null ? SingleNotice.widthDp(count) * dp / 2 : (labelWidth + 62 * dp) / 2;
         if (rimHost != root) {
             clearRim();
             rimHost = root;
@@ -823,7 +822,7 @@ final class PixelLockscreen implements ViewTreeObserver.OnPreDrawListener, ViewT
             float dp = group.getResources().getDisplayMetrics().density;
             boolean named = compact && shelfName != null;
             float textWidth = named ? shelfCaption.fit(shelfName, dp, 115 * dp) : 0;
-            int widthDp = named ? Math.round(textWidth / dp + 62) : SingleNotice.WIDTH_DP;
+            int widthDp = named ? Math.round(textWidth / dp + 62) : SingleNotice.widthDp(shelfCount(group));
             if (compact) width = single.update(bg, right, widthDp);
             else single.clear();
             float left = bg.getX() + (right ? bg.getWidth() - width : 0);
@@ -837,6 +836,20 @@ final class PixelLockscreen implements ViewTreeObserver.OnPreDrawListener, ViewT
             group.setTranslationX(appliedShelfX);
             return;
         }
+    }
+
+    private static int shelfCount(ViewGroup shelf) {
+        for (int i = 0; i < shelf.getChildCount(); i++) {
+            if (!(shelf.getChildAt(i) instanceof ViewGroup icons) ||
+                    !icons.getClass().getName().endsWith("NotificationShelfIconContainer")) continue;
+            int count = 0;
+            for (int j = 0; j < icons.getChildCount(); j++) {
+                View icon = icons.getChildAt(j);
+                if (icon.getVisibility() == View.VISIBLE && icon.getAlpha() > .01f) count++;
+            }
+            return count;
+        }
+        return 0;
     }
 
     private void centerIcons(ViewGroup group, float center, int width) {
