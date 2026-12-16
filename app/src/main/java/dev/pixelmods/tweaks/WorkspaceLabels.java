@@ -30,7 +30,8 @@ final class WorkspaceLabels {
             @Override protected void afterHookedMethod(MethodHookParam p) {
                 if (p.hasThrowable() || p.args.length != 1 || !(p.args[0] instanceof View cell)) return;
                 if (getIntField(p.thisObject, "mContainerType") != 0) return;
-                if (cell instanceof android.appwidget.AppWidgetHostView) {
+                boolean smartspace = cell.getClass().getName().endsWith(".qsb.SmartspaceViewContainer");
+                if (smartspace || cell instanceof android.appwidget.AppWidgetHostView) {
                     int height = getIntField(p.thisObject, "mCellHeight");
                     Point gap = (Point)getObjectField(p.thisObject, "mBorderSpace");
                     Object profile = callMethod(getObjectField(p.thisObject, "mActivity"), "getDeviceProfile");

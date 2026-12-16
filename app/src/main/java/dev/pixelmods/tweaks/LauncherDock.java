@@ -18,7 +18,40 @@ final class LauncherDock {
         v.setTranslationX(card.getWidth() / 2f - l - middle);
     };
 
+    // The launcher scales the entire Smartspace pager to fit one cell.
+    // Only the inset background supplied by PL Enhanced should fill that cell.
+    private static void fitPages(ViewGroup card) {
+        if (card.getChildCount() == 0 || !(card.getChildAt(0) instanceof ViewGroup pager)
+                || pager.getChildCount() == 0 || !(pager.getChildAt(0) instanceof ViewGroup pages)) return;
+        for (int i = 0; i < pages.getChildCount(); i++) {
+            if (!(pages.getChildAt(i) instanceof ViewGroup page) || page.getChildCount() < 2) continue;
+            View bg = page.getChildAt(0);
+            if (bg.getClass() != View.class || bg.getWidth() != page.getWidth() || bg.getHeight() == 0) continue;
+            int h = page.getHeight();
+            if (h > 0 && (bg.getTop() != 0 || bg.getBottom() != h))
+                bg.layout(0, 0, page.getWidth(), h);
+        }
+    }
+
     static void install(ClassLoader cl) {
+        Class<?> smart = findClassIfExists("com.google.android.systemui.smartspace.BcSmartspaceView", cl);
+        if (smart != null) XposedBridge.hookAllMethods(smart, "onAttachedToWindow", new XC_MethodHook() {
+            @Override protected void afterHookedMethod(MethodHookParam param) {
+                ViewGroup card = (ViewGroup)param.thisObject;
+                if (!(card.getParent() instanceof View parent)
+                        || !parent.getClass().getName().endsWith(".qsb.SmartspaceViewContainer")) return;
+                android.view.ViewTreeObserver.OnGlobalLayoutListener listener = () -> fitPages(card);
+                card.getViewTreeObserver().addOnGlobalLayoutListener(listener);
+                card.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+                    public void onViewAttachedToWindow(View v) {}
+                    public void onViewDetachedFromWindow(View v) {
+                        if (v.getViewTreeObserver().isAlive())
+                            v.getViewTreeObserver().removeOnGlobalLayoutListener(listener);
+                        v.removeOnAttachStateChangeListener(this);
+                    }
+                });
+            }
+        });
         Class<?> dots = findClassIfExists("com.google.android.systemui.smartspace.PagerDots", cl);
         if (dots != null) XposedBridge.hookAllConstructors(dots, new XC_MethodHook() {
             @Override protected void afterHookedMethod(MethodHookParam param) {
