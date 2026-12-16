@@ -641,9 +641,13 @@ final class PixelLockscreen implements ViewTreeObserver.OnPreDrawListener, ViewT
         float dp = icons.getResources().getDisplayMetrics().density;
         float middle = (left + right) / 2;
         float cy = iconTop + 22 * dp;
-        if (count > 0) aod.place(icons, center, cy - icons.getHeight()/2f, middle, 1, 1);
+        if (count > 0) {
+            float fit = Math.min(1, (SingleNotice.WIDTH_DP - 12) * dp / Math.max(1, right - left));
+            aod.place(icons, center + (1-fit)*icons.getTranslationX(),
+                    cy - fit*icons.getHeight()/2f + (1-fit)*icons.getTranslationY(), middle, fit, fit);
+        }
         if (count == 0) { aod.restore(); clearRim(); return; }
-        float halfWidth = Math.max((count == 1 ? 44 : 32) * dp, (right - left) / 2 + 11 * dp);
+        float halfWidth = SingleNotice.WIDTH_DP * dp / 2;
         if (rimHost != root) {
             clearRim();
             rimHost = root;
@@ -693,7 +697,7 @@ final class PixelLockscreen implements ViewTreeObserver.OnPreDrawListener, ViewT
         // The thinner AOD digits have a larger optical inset than the bold lock face.
         float doze = clamp(XposedHelpers.getFloatField(
                 XposedHelpers.getObjectField(stack, "mAmbientState"), "mDozeAmount"), 0, 1);
-        float fontInset = big.getHeight() * sy * (.046f + .034f * doze);
+        float fontInset = big.getHeight() * sy * (.046f + .006f * doze);
         float drift = faceOffset(dp, big.getAlpha() * big.getTransitionAlpha(), true);
         large.place(big, center + (1 - sx) * big.getTranslationX(),
                 largeGeometry.clockTop + drift - fontInset + (1 - sy) * big.getTranslationY(),
@@ -763,17 +767,18 @@ final class PixelLockscreen implements ViewTreeObserver.OnPreDrawListener, ViewT
             shelf = group;
             movedShelf = true;
             boolean right = (boolean) XposedHelpers.callMethod(bg, "isAlignedToRight");
-            int extra = single.update(group, bg, width, right);
-            width += extra;
+            boolean compact = locked(stack);
+            if (compact) width = single.update(bg, right);
+            else single.clear();
             float left = bg.getX() + (right ? bg.getWidth() - width : 0);
-            centerIcons(group, left + width / 2f);
+            centerIcons(group, left + width / 2f, compact ? width : group.getWidth());
             appliedShelfX = (stack.getWidth() - width) / 2f - group.getLeft() - left;
             group.setTranslationX(appliedShelfX);
             return;
         }
     }
 
-    private void centerIcons(ViewGroup group, float center) {
+    private void centerIcons(ViewGroup group, float center, int width) {
         for (int i = 0; i < group.getChildCount(); i++) {
             View v = group.getChildAt(i);
             if (!(v instanceof ViewGroup icons) ||
@@ -786,7 +791,9 @@ final class PixelLockscreen implements ViewTreeObserver.OnPreDrawListener, ViewT
                 max = Math.max(max, icon.getX() + icon.getWidth());
             }
             if (max > min) {
-                shelfIcons.place(icons, center - icons.getTranslationX(), icons.getTop(), (min + max) / 2, 1, 1);
+                float fit = Math.min(1, (width - 12 * icons.getResources().getDisplayMetrics().density) / (max-min));
+                shelfIcons.place(icons, center - fit * icons.getTranslationX(),
+                        icons.getTop() + (1-fit)*icons.getHeight()/2, (min + max) / 2, fit, fit);
                 return;
             }
         }

@@ -1050,6 +1050,7 @@ public class MainHook implements IXposedHookLoadPackage {
     private static void initLauncherQsb(XC_LoadPackage.LoadPackageParam lp) {
         LauncherDock.install(lp.classLoader);
         PredictionIcons.install(lp.classLoader);
+        WorkspaceLabels.install(lp.classLoader);
         WeatherWidget.install();
         DrawerTabs.install(lp.classLoader);
         SearchAliases.install(lp.classLoader);

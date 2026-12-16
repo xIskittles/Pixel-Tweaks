@@ -8,6 +8,7 @@ import static de.robv.android.xposed.XposedHelpers.*;
 
 /** All Apps predictions bind WorkspaceItemInfo separately from the app grid. */
 final class PredictionIcons {
+    private static android.graphics.drawable.Drawable source, replacement;
     private record Key(Object user, Object component, int flags, int config) {}
     private static final android.util.LruCache<Key, android.graphics.drawable.Drawable.ConstantState>
             cache = new android.util.LruCache<>(96);
@@ -30,6 +31,18 @@ final class PredictionIcons {
         Class<?> search = findClassIfExists("com.google.android.apps.nexuslauncher.allapps.SearchResultIcon", cl);
         if (row == null || icon == null) return;
 
+        // Draw the themed fallback into the exact destination of the live icon.
+        // Rebinding a TextView compound drawable during onDraw resets its bounds.
+        Class<?> fast = findClassIfExists("com.android.launcher3.icons.FastBitmapDrawable", cl);
+        if (fast == null) return;
+        XposedBridge.hookAllMethods(fast, "draw", new XC_MethodHook() {
+            @Override protected void beforeHookedMethod(MethodHookParam p) {
+                if (p.thisObject != source || replacement == null) return;
+                replacement.setBounds(source.getBounds());
+                replacement.draw((android.graphics.Canvas)p.args[0]);
+                p.setResult(null);
+            }
+        });
         // Preserve the last themed rendering during asynchronous search rebinds.
         // Only borrow artwork for the same component, profile, flags and configuration.
         Class<?> info = findClassIfExists("com.android.launcher3.model.data.ItemInfoWithIcon", cl);
@@ -64,14 +77,13 @@ final class PredictionIcons {
                     themed.setBounds(drawable.getBounds());
                     themed.setState(drawable.getState());
                     themed.setAlpha(drawable.getAlpha());
-                    p.setObjectExtra("original", drawable);
-                    callMethod(v, "applyCompoundDrawables", themed);
+                    source = drawable;
+                    replacement = themed;
                 }
             }
 
             @Override protected void afterHookedMethod(MethodHookParam p) {
-                Object original = p.getObjectExtra("original");
-                if (original != null) callMethod(p.thisObject, "applyCompoundDrawables", original);
+                source = replacement = null;
             }
         });
 

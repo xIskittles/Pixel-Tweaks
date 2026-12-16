@@ -6,10 +6,10 @@ import android.graphics.Paint;
 import android.graphics.PixelFormat;
 import android.graphics.drawable.Drawable;
 import android.view.View;
-import android.view.ViewGroup;
-import static de.robv.android.xposed.XposedHelpers.*;
+import android.view.ViewOutlineProvider;
 
-/** Keep SystemUI's original icon and capsule paint, with a compact minimum width. */
+
+/** Fixed keyguard surface. The native shelf takes over during expansion. */
 final class SingleNotice extends Drawable {
     private View background;
     private int surface;
@@ -20,53 +20,48 @@ final class SingleNotice extends Drawable {
         invalidateSelf();
     }
 
-    private int original, expanded, foreground;
+    static final int WIDTH_DP = 98;
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private ViewOutlineProvider previous;
+    private boolean wasClipped;
+    private final ViewOutlineProvider outline = new ViewOutlineProvider() {
+        @Override public void getOutline(View view, android.graphics.Outline target) {
+            target.setRoundRect(getBounds(), getBounds().height() / 2f);
+        }
+    };
 
-    int update(ViewGroup shelf, View bg, int width, boolean right) {
-        float dp = bg.getResources().getDisplayMetrics().density;
-        ViewGroup icons = null;
-        for (int i = 0; i < shelf.getChildCount(); i++) {
-            View v = shelf.getChildAt(i);
-            if (v instanceof ViewGroup && v.getClass().getName().endsWith("NotificationShelfIconContainer"))
-                icons = (ViewGroup)v;
-        }
-        int visible = 0;
-        if (icons != null) for (int i = 0; i < icons.getChildCount(); i++) {
-            View icon = icons.getChildAt(i);
-            if (icon.getVisibility() == View.VISIBLE && icon.getAlpha() > .5f) visible++;
-        }
-        if (visible != 1 || Math.abs(width - bg.getHeight()) > 2 * dp || right) {
-            clear();
-            return 0;
-        }
-        int extra = Math.round(46 * dp);
-        if (background != bg || width != original) {
-            clear();
-            original = width;
-            expanded = width + extra;
-            background = bg;
-            int color = 0xffeeeeee;
-            try { color = getIntField(icons, "mThemedTextColorPrimary"); }
-            catch (Throwable ignored) {}
-            foreground = color | 0xff000000;
-            setBounds(0, 0, expanded, bg.getHeight());
-            bg.getOverlay().add(this);
-        }
-        return extra;
+    int update(View bg, boolean right) {
+        int width = Math.min(bg.getWidth(), Math.round(WIDTH_DP * bg.getResources().getDisplayMetrics().density));
+        int left = right ? bg.getWidth() - width : 0;
+        if (background == bg && getBounds().left == left && getBounds().width() == width
+                && getBounds().height() == bg.getHeight()) return width;
+        clear();
+        background = bg;
+        previous = bg.getOutlineProvider();
+        wasClipped = bg.getClipToOutline();
+        setBounds(left, 0, left + width, bg.getHeight());
+        bg.setOutlineProvider(outline);
+        bg.setClipToOutline(true);
+        bg.getOverlay().add(this);
+        return width;
     }
 
     void clear() {
         if (background == null) return;
         background.getOverlay().remove(this);
+        if (background.getOutlineProvider() == outline) {
+            background.setOutlineProvider(previous);
+            background.setClipToOutline(wasClipped);
+        }
         background.invalidate();
         background = null;
+        previous = null;
     }
 
     @Override public void draw(Canvas c) {
         float cy = getBounds().centerY();
-        paint.setColor(surface != 0 ? surface : android.graphics.Color.red(foreground) > 128 ? 0xff14201e : 0xffe6efec);
-        c.drawRoundRect(0, 0, expanded, cy * 2, cy, cy, paint);
+        paint.setColor(surface != 0 ? surface : 0xff14201e);
+        c.drawRoundRect(getBounds().left, 0, getBounds().right, cy * 2, cy, cy, paint);
     }
     @Override public void setAlpha(int alpha) {}
     @Override public void setColorFilter(ColorFilter filter) { paint.setColorFilter(filter); }
