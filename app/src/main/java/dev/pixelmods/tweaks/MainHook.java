@@ -1052,6 +1052,7 @@ public class MainHook implements IXposedHookLoadPackage {
     // ======== Pixel Launcher: dock search width (only this, nothing else) ========
     private static void initLauncherQsb(XC_LoadPackage.LoadPackageParam lp) {
         LauncherDock.install(lp.classLoader);
+        TelegramNotice.installRecents(lp.classLoader);
         HomeWidgets.install(lp.classLoader);
         PredictionIcons.install(lp.classLoader);
         WorkspaceLabels.install(lp.classLoader);

@@ -9,13 +9,39 @@ import de.robv.android.xposed.XC_MethodHook;
 import de.robv.android.xposed.XposedBridge;
 import static de.robv.android.xposed.XposedHelpers.*;
 
-/** Only changes SystemUI's app branding. Conversation photos and titles are independent. */
+/** App branding in SystemUI and Pixel Launcher. Conversation photos and titles are independent. */
 final class TelegramNotice extends Drawable {
     private static final String PKG = "uz.unnarsx.cherrygram";
     private static final String NAME = "Telegram";
     private final Paint ink = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path mark = new Path();
     private final int foreground, background;
+
+    static void installRecents(ClassLoader cl) {
+        Class<?> cache = findClassIfExists("com.android.quickstep.TaskIconCache", cl);
+        Class<?> utils = findClassIfExists("com.android.quickstep.TaskUtils", cl);
+        if (cache != null) XposedBridge.hookAllMethods(cache, "getBitmapInfoCacheEntry", new XC_MethodHook() {
+            @Override protected void afterHookedMethod(MethodHookParam p) {
+                if (p.hasThrowable() || p.getResult() == null || p.args.length != 1) return;
+                if (isTelegramTask(p.args[0])) setObjectField(p.getResult(), "title", NAME);
+            }
+        });
+        if (utils != null) XposedBridge.hookAllMethods(utils, "getTitle", new XC_MethodHook() {
+            @Override protected void afterHookedMethod(MethodHookParam p) {
+                if (p.hasThrowable()) return;
+                if (p.args.length == 3 && PKG.equals(p.args[2])
+                        || p.args.length == 2 && isTelegramTask(p.args[1])) p.setResult(NAME);
+            }
+        });
+    }
+
+    private static boolean isTelegramTask(Object task) {
+        if (task == null) return false;
+        try {
+            Object component = callMethod(getObjectField(task, "key"), "getComponent");
+            return component instanceof android.content.ComponentName c && PKG.equals(c.getPackageName());
+        } catch (RuntimeException | LinkageError unavailable) { return false; }
+    }
 
     private TelegramNotice(View v) {
         android.content.res.Resources res = v.getResources();
