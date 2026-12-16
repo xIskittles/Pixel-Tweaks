@@ -15,6 +15,17 @@ final class WorkspaceLabels {
         Class<?> grid = findClassIfExists("com.android.launcher3.ShortcutAndWidgetContainer", cl);
         Class<?> bubble = findClassIfExists("com.android.launcher3.views.DoubleShadowBubbleTextView", cl);
         if (grid == null || bubble == null) return;
+        Class<?> icon = findClassIfExists("com.android.launcher3.BubbleTextView", cl);
+        Class<?> apps = findClassIfExists("com.android.launcher3.allapps.AllAppsRecyclerView", cl);
+        if (icon != null && apps != null) XposedBridge.hookAllMethods(icon, "onMeasure", new XC_MethodHook() {
+            @Override protected void beforeHookedMethod(MethodHookParam p) {
+                TextView label = (TextView)p.thisObject;
+                if (!apps.isInstance(label.getParent()) || getIntField(label, "mDisplay") != 1) return;
+                int gap = Math.round(label.getResources().getDisplayMetrics().density);
+                if (label.getIncludeFontPadding()) label.setIncludeFontPadding(false);
+                if (label.getCompoundDrawablePadding() != gap) label.setCompoundDrawablePadding(gap);
+            }
+        });
         XposedBridge.hookAllMethods(grid, "measureChild", new XC_MethodHook() {
             @Override protected void afterHookedMethod(MethodHookParam p) {
                 if (p.hasThrowable() || p.args.length != 1 || !(p.args[0] instanceof View cell)) return;
@@ -28,7 +39,12 @@ final class WorkspaceLabels {
                     // Match the visible text baseline plus descenders, preserving the row pitch.
                     int extra = Math.min(gap.y, Math.round(size + 1.18f * font) - height);
                     if (extra <= 0 || cell.getMeasuredHeight() <= 0) return;
-                    int h = cell.getMeasuredHeight() + extra;
+                    // Launcher calculates the cell origin afresh on each measure.
+                    // Reserve the same optical inset as the masked icon, preserving the bottom.
+                    int inset = Math.round(5f * cell.getResources().getDisplayMetrics().density);
+                    Object params = cell.getLayoutParams();
+                    setIntField(params, "y", getIntField(params, "y") + inset);
+                    int h = cell.getMeasuredHeight() + extra - inset;
                     cell.getLayoutParams().height = h;
                     cell.measure(View.MeasureSpec.makeMeasureSpec(cell.getMeasuredWidth(), View.MeasureSpec.EXACTLY),
                             View.MeasureSpec.makeMeasureSpec(h, View.MeasureSpec.EXACTLY));

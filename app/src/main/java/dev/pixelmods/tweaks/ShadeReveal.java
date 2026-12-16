@@ -8,6 +8,14 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewTreeObserver;
 import android.graphics.Matrix;
+import android.graphics.Shader;
+import android.graphics.BitmapShader;
+import android.graphics.ComposeShader;
+import android.graphics.LinearGradient;
+import android.graphics.PorterDuff;
+import android.graphics.Paint;
+import android.graphics.RenderEffect;
+import android.graphics.BlendMode;
 
 /** Reveal the live notification shade from top to bottom. Only the outgoing
  * QS frame is held in memory. The shared header stays live and stationary. */
@@ -15,7 +23,13 @@ final class ShadeReveal {
     private final View window;
     private final ViewGroup stack;
     private final Matrix slide = new Matrix();
-    private final Matrix priorMatrix;
+    private final Matrix priorMatrix, priorScrim;
+    private final Matrix scrimSlide = new Matrix();
+    private final Matrix fadePosition = new Matrix();
+    private final LinearGradient fade;
+    private final RenderEffect source = RenderEffect.createOffsetEffect(0, 0);
+    private final Paint tiles = new Paint(Paint.FILTER_BITMAP_FLAG);
+    private final float listAlpha, scrimAlpha, feather;
     private final ViewTreeObserver.OnDrawListener drawing = this::alignList;
     private float fraction;
     boolean owns(View child) {
@@ -26,20 +40,22 @@ final class ShadeReveal {
         if (done || layers[1] == null) return;
         float density = window.getResources().getDisplayMetrics().density;
         // The finger controls a single top-down reveal. No spring or reverse travel.
-        float offset = -104 * density * (1 - smooth(fraction / .64f));
+        float offset = -88 * density * (1 - smooth(fraction / .66f));
         View list = layers[1];
         slide.set(priorMatrix);
         slide.postTranslate(0, offset);
         if (!slide.equals(list.getAnimationMatrix())) list.setAnimationMatrix(slide);
-        // Keep clipping in window coordinates as the live list slides down.
-        int top = list.getTop() + Math.round(list.getTranslationY() + offset);
-        bounds.set(0, Math.max(0, header - top), list.getWidth(), Math.min(list.getHeight(), edge - top));
-        if (original[1] != null && !bounds.intersect(original[1])) bounds.setEmpty();
-        list.setClipBounds(bounds);
+        float opacity = smooth((fraction - .04f) / .46f);
+        list.setTransitionAlpha(listAlpha * opacity);
+        View scrim = layers[2];
+        if (scrim != null) {
+            scrimSlide.set(priorScrim);
+            scrimSlide.postTranslate(0, offset);
+            if (!scrimSlide.equals(scrim.getAnimationMatrix())) scrim.setAnimationMatrix(scrimSlide);
+            scrim.setTransitionAlpha(scrimAlpha * opacity);
+        }
     }
     private final View[] layers;
-    private final Rect[] original;
-    private final Rect bounds = new Rect();
     private final BitmapDrawable outgoing;
     private final int[] location = new int[2];
     private final int header, height, destination;
@@ -85,20 +101,23 @@ final class ShadeReveal {
         stack = (ViewGroup)find("notification_stack_scroller");
         Matrix existing = layers[1] == null ? null : layers[1].getAnimationMatrix();
         priorMatrix = existing == null ? null : new Matrix(existing);
-        original = new Rect[layers.length];
-        for (int i = 0; i < layers.length; i++)
-            if (layers[i] != null) original[i] = layers[i].getClipBounds();
+        Matrix backdrop = layers[2] == null ? null : layers[2].getAnimationMatrix();
+        priorScrim = backdrop == null ? null : new Matrix(backdrop);
+        listAlpha = layers[1] == null ? 1 : layers[1].getTransitionAlpha();
+        scrimAlpha = layers[2] == null ? 1 : layers[2].getTransitionAlpha();
+        feather = height * .32f;
+        fade = new LinearGradient(0, 0, 0, feather, 0, 0xff000000, Shader.TileMode.CLAMP);
+        Shader content = new BitmapShader(image, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
+        tiles.setShader(new ComposeShader(content, fade, PorterDuff.Mode.DST_IN));
         outgoing = new BitmapDrawable(root.getResources(), image) {
             @Override public void draw(android.graphics.Canvas c) {
                 int save = c.save();
-                // Leave the old tiles fixed below the advancing edge.
-                c.clipRect(0, edge, window.getWidth(), height);
+                // Fade the outgoing tiles progressively without clipping through a row.
                 if (!playerBounds.isEmpty()) c.clipOutRect(playerBounds);
-                super.draw(c);
+                c.drawRect(0, 0, image.getWidth(), image.getHeight(), tiles);
                 c.restoreToCount(save);
                 if (playerBounds.isEmpty()) return;
                 save = c.save();
-                c.clipRect(0, edge, window.getWidth(), height);
                 c.clipPath(playerClip);
                 c.drawBitmap(image, playerBounds, playerBounds, playerPaint);
                 c.restoreToCount(save);
@@ -118,7 +137,6 @@ final class ShadeReveal {
         @Override public void onViewDetachedFromWindow(View v) { finish(); }
     };
     private final Runnable timeout = this::finish;
-    private int edge;
     private boolean done;
     private View find(String id) {
         return window.findViewById(window.getResources().getIdentifier(id, "id", "com.android.systemui"));
@@ -127,24 +145,33 @@ final class ShadeReveal {
     void move(float f) {
         if (done) return;
         fraction = f;
-        edge = header + Math.round((height - header) * f);
+        // Let the tiles clear just before the incoming text becomes legible.
+        float travel = Math.min(1f, 1.65f * f);
+        float front = (height + feather) * travel;
+        fadePosition.setTranslate(0, front - feather);
+        // Apply the inverse soft edge to the entire notification surface. Its
+        // rounded top travels with the list, independently of the card count.
+        View background = layers[2];
+        if (background != null) {
+            if (travel <= 0 || travel >= 1) background.setRenderEffect(null);
+            else {
+                float y = front + 88 * window.getResources().getDisplayMetrics().density
+                        * (1 - smooth(f / .66f));
+                Shader mask = new LinearGradient(0, y - feather, 0, y,
+                        0xff000000, 0, Shader.TileMode.CLAMP);
+                background.setRenderEffect(RenderEffect.createBlendModeEffect(source,
+                        RenderEffect.createShaderEffect(mask), BlendMode.DST_IN));
+            }
+        }
+        fade.setLocalMatrix(fadePosition);
         // Keep both hosts stationary. Wait for QS to reparent the carousel.
         playerPaint.setAlpha(Math.round(255 * (1 - smooth(f / .34f))));
         float elapsed = (android.os.SystemClock.uptimeMillis() - started) / 1000f;
         if (player != null) player.setTransitionAlpha(playerAlpha * smooth((f - .34f) / .48f)
                 * smooth((elapsed - .11f) / .15f));
         layers[0].setTransitionAlpha(frameAlpha * smooth(f / .28f));
-        outgoing.setAlpha(255);
+        tiles.setAlpha(Math.round(255 * (1 - smooth(f / .55f))));
         outgoing.invalidateSelf();
-        for (int i = 0; i < layers.length; i++) {
-            View v = layers[i];
-            if (v == null || i == 1) continue;
-            v.getLocationInWindow(location);
-            if (original[i] == null) bounds.set(0, 0, v.getWidth(), v.getHeight());
-            else bounds.set(original[i]);
-            bounds.bottom = Math.max(0, Math.min(bounds.bottom, edge - location[1]));
-            v.setClipBounds(bounds);
-        }
     }
 
     private static float smooth(float f) {
@@ -159,11 +186,17 @@ final class ShadeReveal {
         layers[0].setTransitionAlpha(frameAlpha);
         if (window.getViewTreeObserver().isAlive())
             window.getViewTreeObserver().removeOnDrawListener(drawing);
-        if (layers[1] != null) layers[1].setAnimationMatrix(priorMatrix);
+        if (layers[1] != null) {
+            layers[1].setAnimationMatrix(priorMatrix);
+            layers[1].setTransitionAlpha(listAlpha);
+        }
+        if (layers[2] != null) {
+            layers[2].setRenderEffect(null);
+            layers[2].setAnimationMatrix(priorScrim);
+            layers[2].setTransitionAlpha(scrimAlpha);
+        }
         window.removeCallbacks(timeout);
         window.removeOnAttachStateChangeListener(detachListener);
         window.getOverlay().remove(outgoing);
-        for (int i = 0; i < layers.length; i++)
-            if (layers[i] != null) layers[i].setClipBounds(original[i]);
     }
 }
