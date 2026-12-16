@@ -1,5 +1,10 @@
 package dev.pixelmods.tweaks;
 
+import android.appwidget.AppWidgetHostView;
+import android.widget.RemoteViews;
+import de.robv.android.xposed.XC_MethodHook;
+import de.robv.android.xposed.XposedBridge;
+import static de.robv.android.xposed.XposedHelpers.*;
 import android.graphics.Outline;
 import android.view.View;
 import android.view.ViewGroup;
@@ -37,6 +42,67 @@ final class HomeWidgets {
         return null;
     }
 
+    private static final String PAIR = "pt.translate.pair";
+
+    // The short layout omits the source. Read both labels from the same
+    // provider update without changing the displayed layout or its intents.
+    private static String[] languages(AppWidgetHostView host, RemoteViews update) {
+        if (!(getObjectField(update, "mSizedRemoteViews") instanceof java.util.List<?> sizes)) return null;
+        RemoteViews largest = null;
+        float area = 0;
+        for (Object item : sizes) {
+            if (item instanceof RemoteViews rv && getObjectField(rv, "mIdealSize") instanceof android.util.SizeF size
+                    && size.getWidth() * size.getHeight() > area) {
+                area = size.getWidth() * size.getHeight();
+                largest = rv;
+            }
+        }
+        if (largest == null || !(largest.apply(host.getContext(), host) instanceof ViewGroup root)) return null;
+        ViewGroup search = find(root, "button_search");
+        if (search == null) return null;
+        String[] result = {"", ""};
+        for (int i = 0; i < search.getChildCount(); i++) {
+            if (!(search.getChildAt(i) instanceof TextView t)) continue;
+            switch (name(t)) {
+                case "translate_from" -> result[0] = t.getText().toString().trim();
+                case "translate_to" -> result[1] = t.getText().toString().trim();
+            }
+        }
+        return result[0].isEmpty() || result[1].isEmpty() ? null : result;
+    }
+
+    static void install(ClassLoader cl) {
+        XposedBridge.hookAllMethods(AppWidgetHostView.class, "updateAppWidget", new XC_MethodHook() {
+            @Override protected void beforeHookedMethod(MethodHookParam param) {
+                AppWidgetHostView host = (AppWidgetHostView)param.thisObject;
+                if (host.getAppWidgetInfo() == null || param.args.length == 0
+                        || !host.getAppWidgetInfo().provider.getClassName().equals(
+                                "com.google.android.apps.translate.appwidget.QuickActionsAppWidgetProvider")) return;
+                removeAdditionalInstanceField(host, PAIR);
+                if (!(param.args[0] instanceof RemoteViews update)) return;
+                try {
+                    String[] pair = languages(host, update);
+                    if (pair != null) setAdditionalInstanceField(host, PAIR, pair);
+                } catch (RuntimeException | LinkageError ignored) {
+                    // Android may change the private size list. Retain the native labels.
+                }
+            }
+        });
+        Class<?> bg = findClassIfExists(
+                "com.android.quickstep.views.FloatingWidgetBackgroundView", cl);
+        if (bg == null) return;
+        XposedBridge.hookAllMethods(bg, "getOutlineRadius",
+                new XC_MethodHook() {
+            @Override protected void afterHookedMethod(MethodHookParam param) {
+                if (!(param.args[0] instanceof AppWidgetHostView host)
+                        || host.getAppWidgetInfo() == null || !(param.getResult() instanceof Float radius)
+                        || !"com.google.android.apps.translate".equals(
+                                host.getAppWidgetInfo().provider.getPackageName())) return;
+                param.setResult(Math.max(radius, 24f * host.getResources().getDisplayMetrics().density));
+            }
+        });
+    }
+
     static void weekdays(ViewGroup host) {
         ViewGroup header = find(host, "week_header");
         if (header == null || header.getChildCount() != 7) return;
@@ -56,7 +122,8 @@ final class HomeWidgets {
         }
     }
 
-    private static void fitLanguages(ViewGroup search) {
+    private static void fitLanguages(ViewGroup search, ViewGroup host) {
+        String[] pair = (String[])getAdditionalInstanceField(host, PAIR);
         for (int j = 0; j < search.getChildCount(); j++) {
             if (!(search.getChildAt(j) instanceof TextView text)) continue;
             String id = name(text);
@@ -66,10 +133,15 @@ final class HomeWidgets {
                 text.setPadding(0, text.getPaddingTop(), 0, text.getPaddingBottom());
             if (text.getTextSize() > 14 * dp)
                 text.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, 14 * dp);
-            String value = text.getText().toString();
-            String language = value.toLowerCase(java.util.Locale.ROOT);
-            if (language.contains("английск")) text.setText("Англ.");
-            else if (language.contains("русск")) text.setText("Рус.");
+            String raw = pair == null ? text.getText().toString() : pair[id.equals("translate_from") ? 0 : 1];
+            String label = LanguageLabel.compact(raw, pair == null ? raw : pair[id.equals("translate_from") ? 1 : 0]);
+            if (!label.contentEquals(text.getText())) text.setText(label);
+            if (pair != null && !raw.contentEquals(String.valueOf(text.getContentDescription())))
+                text.setContentDescription(raw);
+            int room = text.getWidth() - text.getCompoundPaddingLeft() - text.getCompoundPaddingRight();
+            float measured = text.getPaint().measureText(label) / text.getTextScaleX();
+            float scale = room > 0 && measured > room - 3 ? (room - 3f) / measured : 1f;
+            if (scale > 0 && Math.abs(text.getTextScaleX() - scale) > .001f) text.setTextScaleX(scale);
             // The first label includes the Translate logo as a compound drawable.
             float weight = id.equals("translate_from") ? 1.65f : 1f;
             if (text.getLayoutParams() instanceof android.widget.LinearLayout.LayoutParams lp
@@ -95,7 +167,7 @@ final class HomeWidgets {
                 if (search != null) {
                     if (box.getOutlineProvider() != PILL) box.setOutlineProvider(PILL);
                     if (!box.getClipToOutline()) box.setClipToOutline(true);
-                    fitLanguages(search);
+                    fitLanguages(search, host);
                 }
             }
             if (!id.equals("button_mic_container") && !id.equals("button_camera_container")

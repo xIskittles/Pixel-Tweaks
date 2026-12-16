@@ -18,6 +18,7 @@ final class DrawerTabs {
     private boolean armed, dragging;
     private int origin;
     private ValueAnimator motion;
+    private Runnable unpin;
 
     private DrawerTabs(ViewGroup view) {
         drawer = view;
@@ -107,6 +108,7 @@ final class DrawerTabs {
         int action = e.getActionMasked();
         if (action == MotionEvent.ACTION_DOWN) {
             if (motion != null && motion.isStarted()) motion.end();
+            if (unpin != null) unpin.run();
             dragging = false;
             x = e.getX();
             y = e.getY();
@@ -180,6 +182,7 @@ final class DrawerTabs {
     private void select(int index) {
         View target = tabs.getChildAt(index);
         if (target == null) return;
+        keepVisibleTabStill(target);
         // Work's own click clears the personal filter and changes profile.
         // Preselecting that page would cause two competing profile updates.
         boolean work = index == 1 && "apps_list_view_work".equals(workPageId());
@@ -189,6 +192,26 @@ final class DrawerTabs {
         try { target.performClick(); }
         finally { if (work) removeAdditionalInstanceField(pager, KEY); }
 
+    }
+
+    // PL Enhanced recenters even fully visible chips on a profile change.
+    // Hold the original viewport until its smooth scroll finishes.
+    private void keepVisibleTabStill(View target) {
+        if (!(tabs.getParent() instanceof HorizontalScrollView strip)) return;
+        int left = strip.getScrollX();
+        if (target.getLeft() < left || target.getRight() > left + strip.getWidth()) return;
+        ViewTreeObserver observer = strip.getViewTreeObserver();
+        ViewTreeObserver.OnPreDrawListener pin = () -> {
+            if (strip.getScrollX() != left) strip.scrollTo(left, 0);
+            return true;
+        };
+        observer.addOnPreDrawListener(pin);
+        unpin = () -> {
+            if (observer.isAlive()) observer.removeOnPreDrawListener(pin);
+            strip.removeCallbacks(unpin);
+            unpin = null;
+        };
+        strip.postDelayed(unpin, 350);
     }
 
     private String workPageId() {
