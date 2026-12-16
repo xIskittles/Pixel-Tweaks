@@ -15,9 +15,12 @@ final class WeatherWidget {
             @Override protected void afterHookedMethod(MethodHookParam param) {
                 AppWidgetHostView host = (AppWidgetHostView)param.thisObject;
                 AppWidgetProviderInfo info = host.getAppWidgetInfo();
-                if (info == null || info.provider == null ||
-                        !"com.google.android.apps.weather".equals(info.provider.getPackageName())) return;
-                fitTemperatures(host);
+                if (info == null || info.provider == null) return;
+                switch (info.provider.getPackageName()) {
+                    case "com.google.android.apps.weather" -> fitTemperatures(host);
+                    case "com.appslab.materialyou.widgetspro", "com.google.android.calendar" -> HomeWidgets.weekdays(host);
+                    case "com.google.android.apps.translate" -> HomeWidgets.actions(host);
+                }
             }
         });
     }

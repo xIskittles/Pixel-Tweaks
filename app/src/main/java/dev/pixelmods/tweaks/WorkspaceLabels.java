@@ -19,6 +19,21 @@ final class WorkspaceLabels {
             @Override protected void afterHookedMethod(MethodHookParam p) {
                 if (p.hasThrowable() || p.args.length != 1 || !(p.args[0] instanceof View cell)) return;
                 if (getIntField(p.thisObject, "mContainerType") != 0) return;
+                if (cell instanceof android.appwidget.AppWidgetHostView) {
+                    int height = getIntField(p.thisObject, "mCellHeight");
+                    Point gap = (Point)getObjectField(p.thisObject, "mBorderSpace");
+                    Object profile = callMethod(getObjectField(p.thisObject, "mActivity"), "getDeviceProfile");
+                    int size = getIntField(getObjectField(profile, "mWorkspaceProfile"), "iconSizePx");
+                    float font = getFloatField(getObjectField(profile, "mAllAppsProfile"), "iconTextSizePx");
+                    // Match the visible text baseline plus descenders, preserving the row pitch.
+                    int extra = Math.min(gap.y, Math.round(size + 1.18f * font) - height);
+                    if (extra <= 0 || cell.getMeasuredHeight() <= 0) return;
+                    int h = cell.getMeasuredHeight() + extra;
+                    cell.getLayoutParams().height = h;
+                    cell.measure(View.MeasureSpec.makeMeasureSpec(cell.getMeasuredWidth(), View.MeasureSpec.EXACTLY),
+                            View.MeasureSpec.makeMeasureSpec(h, View.MeasureSpec.EXACTLY));
+                    return;
+                }
                 boolean folder = cell.getClass().getName().endsWith(".folder.FolderIcon");
                 TextView label;
                 if (folder) {

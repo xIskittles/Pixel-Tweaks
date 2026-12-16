@@ -37,6 +37,9 @@ final class PixelLockscreen implements ViewTreeObserver.OnPreDrawListener, ViewT
         if (card != null && card.getTransitionAlpha() != value) card.setTransitionAlpha(value);
     }
 
+    private View currentMedia;
+    private float lastDoze;
+    private long wakeStart;
     private boolean guardPulse, holdingList;
     private long listStart;
     private float listAlpha = 1;
@@ -365,6 +368,11 @@ final class PixelLockscreen implements ViewTreeObserver.OnPreDrawListener, ViewT
                         anchor = Math.min(anchor, child.getY());
                 }
             }
+            long elapsed = android.os.SystemClock.uptimeMillis() - wakeStart;
+            if (currentMedia != null && elapsed < 1100 && currentMedia.getParent() == stack) {
+                float follow = clamp((1100 - elapsed) / 250f, 0, 1);
+                anchor += (currentMedia.getY() - anchor) * follow;
+            }
             appliedStackY = appliedTop - anchor + pulseOffset;
             if (stack.getTranslationY() != appliedStackY) stack.setTranslationY(appliedStackY);
             if (guardPulse) {
@@ -517,6 +525,9 @@ final class PixelLockscreen implements ViewTreeObserver.OnPreDrawListener, ViewT
         View indicator = glance == null ? null : glance.findViewById(dotsId);
         float doze = clamp(XposedHelpers.getFloatField(
                 XposedHelpers.getObjectField(stack, "mAmbientState"), "mDozeAmount"), 0, 1);
+        if (lastDoze >= .99f && doze < .99f) wakeStart = android.os.SystemClock.uptimeMillis();
+        lastDoze = doze;
+        currentMedia = media;
         float pages = pageSpacing(indicator, doze) * 9 * dp;
         if (doze == 0 || media != null) awakeMediaHeight = media == null ? 0 : media.getHeight();
         if (!geometry.fit(dp, inset, sensor.getTop(), keyguardTopOffsetPx,
@@ -567,7 +578,9 @@ final class PixelLockscreen implements ViewTreeObserver.OnPreDrawListener, ViewT
         pulseOffset = doze > .95f ? clearance + iconTop - geometry.stackTop
                 + (glance == null ? time.getTranslationY() : glance.getTranslationY()) : 0;
         guardPulse = doze > .95f;
-        if (pulse && icons != null) {
+        boolean mediaWake = currentMedia != null && doze > .01f
+                && android.os.SystemClock.uptimeMillis() - wakeStart < 850;
+        if ((pulse || mediaWake) && icons != null) {
             if (suppressedIcons != icons) {
                 restoreIcons();
                 suppressedIcons = icons;
@@ -581,7 +594,7 @@ final class PixelLockscreen implements ViewTreeObserver.OnPreDrawListener, ViewT
         }
         positionStack(slot, media != null, mediaCard);
         centerShelf(pill);
-        bridgeCapsule(pill, icons, iconTop + clearance, doze, pulse);
+        bridgeCapsule(pill, icons, iconTop + clearance, doze, pulse || mediaWake);
         if (movedShelf) {
             float gap = pill.getTranslationY() > geometry.stackTop - appliedStackY + 12 * dp ? 6 * dp : 0;
             shelfGap.place(pill, pill.getLeft(), pill.getTop() + gap, 0, 1, 1);
@@ -843,6 +856,7 @@ final class PixelLockscreen implements ViewTreeObserver.OnPreDrawListener, ViewT
     private void resetSmall(boolean clearHeader) {
         restoreIcons();
         pulseOffset = 0;
+        currentMedia = null;
         // Visibility can toggle twice while ConstraintLayout captures transition endpoints.
         // Leave the outgoing face transformed until the keyguard itself is released.
         if (clearHeader) {

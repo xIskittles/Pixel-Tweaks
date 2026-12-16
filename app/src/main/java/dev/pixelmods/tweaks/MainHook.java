@@ -94,6 +94,7 @@ public class MainHook implements IXposedHookLoadPackage {
         }
         if ("com.android.systemui".equals(lpparam.packageName)) {
             initSystemUI(lpparam);
+            WeatherWidget.install();
         }
         if ("com.google.android.apps.nexuslauncher".equals(lpparam.packageName)) {
             try {
