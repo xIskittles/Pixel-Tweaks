@@ -26,6 +26,7 @@ public final class MainActivity extends Activity {
     private final TextView[] chips = new TextView[3];
     private final Handler ui = new Handler(Looper.getMainLooper());
     private TextView title, percent, stats, details, action, select, count;
+    private TextView auto;
     private EditText search;
     private ProgressBar bar;
     private ListView list;
@@ -69,6 +70,12 @@ public final class MainActivity extends Activity {
         setContentView(root);
         LinearLayout header = group(false);
         header.addView(label("DexFlow",30,LIGHT,true),new LinearLayout.LayoutParams(0,-1,1));
+        auto = label("",14,ACCENT,true);
+        auto.setPadding(dp(9),0,dp(9),0);
+        auto.setBackground(box(PANEL,18));
+        auto.setOnClickListener(v -> configureAuto());
+        header.addView(auto,-2,dp(36));
+        showAuto();
         TextView log = label("Отчёт",15,ACCENT,true);
         log.setPadding(dp(12),0,dp(6),0);
         log.setOnClickListener(v -> {
@@ -185,7 +192,7 @@ public final class MainActivity extends Activity {
 
     private void render() {
         int n=total, d=done;
-        title.setText(running && cancel ? "Останавливаем…" : status);
+        title.setText(running && cancel ? "Останавливаем…" : running && automatic ? "Автокомпиляция" : status);
         percent.setText((n==0 ? 0 : d*100/n)+"%");
         bar.setMax(Math.max(1,n)); bar.setProgress(d);
         stats.setText("Обработано "+d+" / "+n+"    ·    Speed "+speed);
@@ -198,6 +205,72 @@ public final class MainActivity extends Activity {
                 selected.isEmpty() ? "Выберите приложения" : "Оптимизировать  ·  "+selected.size());
         action.setEnabled(running ? !cancel : !selected.isEmpty());
         action.setAlpha(action.isEnabled()?1f:.55f);
+    }
+
+    private void showAuto() {
+        int n = AutoJob.packages(this).size();
+        auto.setText(n == 0 ? "Авто · выкл" : "Авто · " + n);
+    }
+
+    private void configureAuto() {
+        Set<String> saved = AutoJob.packages(this);
+        Set<String> names = new TreeSet<>(selected);
+        String info = "На зарядке примерно раз в 6 часов. Только новые и обновлённые версии. "
+                + "Нужен постоянный root. Приложения не закрываются. ART подхватит код при новом запуске процесса.";
+        if (!saved.isEmpty()) info += "\n\n" + AutoJob.last(this) + "\nВ расписании · " + saved.size();
+        String[] options = saved.isEmpty()
+                ? new String[]{"Сохранить выбор · " + names.size()}
+                : new String[]{"Заменить список · " + names.size(), "Загрузить список для правки", "Отключить"};
+        LinearLayout body = group(true);
+        body.setPadding(dp(22),dp(10),dp(22),0);
+        TextView description = label(info,14,DIM,false);
+        description.setSingleLine(false);
+        body.addView(description,-1,-2);
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Автокомпиляция")
+                .setView(body).setNegativeButton("Закрыть",null).create();
+        for (int i=0;i<options.length;i++) {
+            int option=i;
+            TextView button=label(options[i],15,ACCENT,true);
+            boolean enabled = option==2 || (!running && !loading && (option!=0 || !selected.isEmpty()));
+            button.setEnabled(enabled);
+            button.setAlpha(enabled ? 1f : .45f);
+            button.setOnClickListener(v -> {
+                dialog.dismiss();
+                if (option==1) {
+                    selected.clear();
+                    for (App a:apps) if (saved.contains(a.pkg)) selected.add(a.pkg);
+                    filter=0;
+                    search.setText("");
+                    apps.sort(Comparator.comparing((App a)->!selected.contains(a.pkg))
+                            .thenComparing(a->a.name,String.CASE_INSENSITIVE_ORDER));
+                    update();
+                } else if (option==2) {
+                    AutoJob.schedule(this,Collections.emptySet());
+                    showAuto();
+                } else {
+                    new Thread(() -> {
+                        boolean granted=false;
+                        try {
+                            java.lang.Process check = new ProcessBuilder("su","-c","id -u").start();
+                            try (java.io.BufferedReader reader=new java.io.BufferedReader(
+                                    new java.io.InputStreamReader(check.getInputStream()))) {
+                                granted="0".equals(reader.readLine());
+                            } finally { check.destroy(); }
+                        } catch (java.io.IOException ignored) {}
+                        boolean ok=granted;
+                        runOnUiThread(() -> {
+                            if (isDestroyed()) return;
+                            String message = !ok ? "Нет доступа root" : AutoJob.schedule(this,names)
+                                    ? "Расписание сохранено" : "Не удалось создать задание";
+                            Toast.makeText(this,message,Toast.LENGTH_LONG).show();
+                            showAuto();
+                        });
+                    },"dexflow-check").start();
+                }
+            });
+            add(body,button,48,4);
+        }
+        dialog.show();
     }
 
     private void startOrStop() {

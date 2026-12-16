@@ -2,6 +2,7 @@ package dev.pixelmods.dexflow;
 
 import android.app.*;
 import android.content.Intent;
+import android.content.Context;
 import android.os.*;
 import java.io.*;
 import java.util.*;
@@ -14,7 +15,8 @@ public final class CompilerService extends Service {
     static final List<String> report = Collections.synchronizedList(new ArrayList<>());
     private static final String CHANNEL = "compiler";
     private NotificationManager manager;
-    private volatile java.lang.Process process;
+    private static volatile java.lang.Process process;
+    static volatile boolean automatic;
 
     @Override public IBinder onBind(Intent intent) { return null; }
 
@@ -24,19 +26,21 @@ public final class CompilerService extends Service {
             if (!running) stopSelf();
             return START_NOT_STICKY;
         }
-        if (running) return START_NOT_STICKY;
+        if (running) { if (automatic) stopSelf(); return START_NOT_STICKY; }
         ArrayList<String> queue = intent.getStringArrayListExtra("packages");
         if (queue == null || queue.isEmpty()) { stopSelf(); return START_NOT_STICKY; }
-        cancel = false;
-        report.clear();
-        done = speed = errors = skipped = 0;
-        total = queue.size();
-        status = "Проверка root";
-        running = true;
+        begin(queue.size(), false);
         manager = getSystemService(NotificationManager.class);
         manager.createNotificationChannel(new NotificationChannel(CHANNEL, "Компиляция", NotificationManager.IMPORTANCE_LOW));
         startForeground(1, notification());
-        new Thread(() -> run(queue), "dexflow").start();
+        new Thread(() -> {
+            runQueue(this, queue, () -> manager.notify(1, notification()));
+            new Handler(Looper.getMainLooper()).post(() -> {
+                stopForeground(STOP_FOREGROUND_REMOVE);
+                stopSelf();
+                running = false;
+            });
+        }, "dexflow").start();
         return START_NOT_STICKY;
     }
 
@@ -52,8 +56,20 @@ public final class CompilerService extends Service {
                 .addAction(new Notification.Action.Builder(null, "Остановить", stop).build()).build();
     }
 
-    private void run(List<String> queue) {
-        PowerManager power = getSystemService(PowerManager.class);
+    // Both entry points reserve the queue on the main looper.
+    static void begin(int size, boolean auto) {
+        automatic = auto;
+        cancel = false;
+        report.clear();
+        done = speed = errors = skipped = 0;
+        total = size;
+        status = "Проверка root";
+        current = "";
+        running = true;
+    }
+
+    static void runQueue(Context context, List<String> queue, Runnable notifyProgress) {
+        PowerManager power = context.getSystemService(PowerManager.class);
         PowerManager.WakeLock lock = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "DexFlow:compile");
         try {
             lock.acquire(TimeUnit.HOURS.toMillis(5));
@@ -78,8 +94,15 @@ public final class CompilerService extends Service {
                         errors++; done++; continue;
                     }
                     current = pkg;
-                    manager.notify(1, notification());
-                    in.println("cmd package compile -f -m speed --primary-dex -v " + pkg + " 2>&1; echo __DEXFLOW__$?");
+                    notifyProgress.run();
+                    long version = automatic ? AutoJob.version(context, pkg) : 0;
+                    if (automatic && AutoJob.processed(context, pkg, version)) {
+                        skipped++; done++;
+                        report.add(pkg + " · без изменений");
+                        continue;
+                    }
+                    String options = automatic ? "-p PRIORITY_BACKGROUND" : "-f";
+                    in.println("cmd package compile " + options + " -m speed --primary-dex -v " + pkg + " 2>&1; echo __DEXFLOW__$?");
                     String line, result = "";
                     boolean compiled = false;
                     while ((line = out.readLine()) != null && !line.startsWith("__DEXFLOW__")) {
@@ -97,6 +120,8 @@ public final class CompilerService extends Service {
                         skipped++;
                         report.add(pkg + " · " + (result.equals("SKIPPED") ? "пропущено" : "другой фильтр ART"));
                     }
+                    if (automatic && line.equals("__DEXFLOW__0") && (compiled || result.equals("SKIPPED")))
+                        AutoJob.mark(context, pkg, version);
                     done++;
                 }
                 in.println("exit");
@@ -108,9 +133,7 @@ public final class CompilerService extends Service {
             if (process != null) process.destroy();
             if (lock.isHeld()) lock.release();
             current = "";
-            running = false;
-            stopForeground(STOP_FOREGROUND_REMOVE);
-            stopSelf();
+            process = null;
         }
     }
 

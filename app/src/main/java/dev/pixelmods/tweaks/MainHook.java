@@ -1017,6 +1017,7 @@ public class MainHook implements IXposedHookLoadPackage {
             XposedBridge.log("LC shade stack ERR " + t);
         }
 
+        EmptyTrophy.install(lp.classLoader);
         SplitShade.install(lp.classLoader, controller -> lcNpvc = controller);
 
         try {
