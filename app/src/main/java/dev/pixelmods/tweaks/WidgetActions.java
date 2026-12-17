@@ -2,6 +2,10 @@ package dev.pixelmods.tweaks;
 
 import android.appwidget.AppWidgetHostView;
 import android.content.Intent;
+import android.media.AudioDeviceCallback;
+import android.media.AudioDeviceInfo;
+import android.media.AudioManager;
+import java.lang.ref.WeakReference;
 import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.drawable.GradientDrawable;
@@ -19,7 +23,25 @@ final class WidgetActions {
     private static final String MONTH = BASE + "calender.CalendarWidgetProviderR";
     private static final String BUDS = BASE + "earbuds.EarBudsBatteryR";
 
+    private static final String SOUND = "com.oceanwing.soundcore";
+    private static final String CALENDAR = "com.google.android.calendar";
+    private static WeakReference<AppWidgetHostView> soundHost, calendarHost;
+
     static void install(ClassLoader cl) {
+        Class<?> launcher = findClassIfExists("com.android.launcher3.Launcher", cl);
+        if (launcher != null) XposedBridge.hookAllMethods(launcher, "getFirstHomeElementForAppClose",
+                new XC_MethodHook() {
+            @Override protected void afterHookedMethod(MethodHookParam p) {
+                if (p.hasThrowable() || p.args.length != 3 || !android.os.Process.myUserHandle().equals(p.args[2])) return;
+                WeakReference<AppWidgetHostView> ref = SOUND.equals(p.args[1]) ? soundHost :
+                        CALENDAR.equals(p.args[1]) ? calendarHost : null;
+                AppWidgetHostView target = ref == null ? null : ref.get();
+                if (target == null || !target.isAttachedToWindow() || !target.isShown()) return;
+                android.graphics.Rect visible = new android.graphics.Rect();
+                if (target.getGlobalVisibleRect(visible) && visible.width() > target.getWidth() / 2)
+                    p.setResult(target);
+            }
+        });
         Class<?> host = findClassIfExists("com.android.launcher3.widget.LauncherAppWidgetHostView", cl);
         if (host == null || findFieldIfExists(host, "mIsScrollable") == null) return;
         // The month is a GridView even when the entire month fits. Let Launcher
@@ -52,11 +74,60 @@ final class WidgetActions {
 
     private static final class Launch extends View {
         private final boolean buds;
+        private final AppWidgetHostView widget;
+        private AudioDeviceCallback callback;
+
+        private void refreshAudio(AudioManager manager) {
+            for (AudioDeviceInfo d : manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)) {
+                if (d.getType() != AudioDeviceInfo.TYPE_BLUETOOTH_A2DP &&
+                        d.getType() != AudioDeviceInfo.TYPE_BLUETOOTH_SCO &&
+                        d.getType() != AudioDeviceInfo.TYPE_BLE_HEADSET) continue;
+                if (String.valueOf(d.getProductName()).toLowerCase(java.util.Locale.ROOT).contains("liberty 5")) {
+                    setVisibility(VISIBLE);
+                    return;
+                }
+            }
+            setVisibility(INVISIBLE);
+        }
+
+        @Override protected void onAttachedToWindow() {
+            super.onAttachedToWindow();
+            if (!buds) { calendarHost = new WeakReference<>(widget); return; }
+            soundHost = new WeakReference<>(widget);
+            AudioManager audio = getContext().getSystemService(AudioManager.class);
+            callback = new AudioDeviceCallback() {
+                @Override public void onAudioDevicesAdded(AudioDeviceInfo[] devices) { refreshAudio(audio); }
+                @Override public void onAudioDevicesRemoved(AudioDeviceInfo[] devices) { refreshAudio(audio); }
+            };
+            audio.registerAudioDeviceCallback(callback, null);
+            refreshAudio(audio);
+        }
+
+        @Override protected void onDetachedFromWindow() {
+            if (callback != null) {
+                getContext().getSystemService(AudioManager.class).unregisterAudioDeviceCallback(callback);
+                callback = null;
+            }
+            super.onDetachedFromWindow();
+        }
+
+        private android.os.Bundle launchOptions() {
+            try {
+                Object launcher = getObjectField(widget, "mActivityContext");
+                Object wrapper = callMethod(launcher, "getActivityLaunchOptions", widget, widget.getTag());
+                return ((android.app.ActivityOptions)getObjectField(wrapper, "options")).toBundle();
+            } catch (RuntimeException | LinkageError incompatible) {
+                return android.app.ActivityOptions.makeScaleUpAnimation(widget, 0, 0,
+                        widget.getWidth(), widget.getHeight()).toBundle();
+            }
+        }
+
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
 
         Launch(AppWidgetHostView host, boolean buds) {
             super(host.getContext());
             this.buds = buds;
+            widget = host;
             setContentDescription(buds ? "Открыть Soundcore" : "Открыть Календарь");
             if (buds) {
                 paint.setColor(getResources().getColor(android.R.color.system_accent1_200, null));
@@ -70,13 +141,12 @@ final class WidgetActions {
                         new RippleDrawable(ColorStateList.valueOf(0x44ffffff), circle, null), inset));
             }
             setOnClickListener(v -> {
-                String pkg = buds ? "com.oceanwing.soundcore" : "com.google.android.calendar";
+                String pkg = buds ? SOUND : CALENDAR;
                 Intent intent = getContext().getPackageManager().getLaunchIntentForPackage(pkg);
                 if (intent == null) { host.getChildAt(0).performClick(); return; }
                 intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
                 try {
-                    getContext().startActivity(intent, android.app.ActivityOptions.makeScaleUpAnimation(
-                            host, 0, 0, host.getWidth(), host.getHeight()).toBundle());
+                    getContext().startActivity(intent, launchOptions());
                 } catch (android.content.ActivityNotFoundException | SecurityException unavailable) {
                     host.getChildAt(0).performClick();
                 }

@@ -26,6 +26,23 @@ final class WorkspaceLabels {
                 if (label.getCompoundDrawablePadding() != gap) label.setCompoundDrawablePadding(gap);
             }
         });
+        // Recents temporarily rasterizes the grid into a layer bounded by its
+        // own height. Include the last row's extra label/widget area in it.
+        XposedBridge.hookAllMethods(grid, "onLayout", new XC_MethodHook() {
+            @Override protected void afterHookedMethod(MethodHookParam p) {
+                if (p.hasThrowable() || getIntField(p.thisObject, "mContainerType") != 0) return;
+                ViewGroup page = (ViewGroup)p.thisObject;
+                if (!(page.getParent() instanceof View parent)) return;
+                int bottom = page.getBottom();
+                for (int i = 0; i < page.getChildCount(); i++) {
+                    View child = page.getChildAt(i);
+                    if (child.getVisibility() != View.GONE)
+                        bottom = Math.max(bottom, page.getTop() + child.getBottom());
+                }
+                bottom = Math.min(bottom, parent.getHeight());
+                if (bottom > page.getBottom()) page.setBottom(bottom);
+            }
+        });
         XposedBridge.hookAllMethods(grid, "measureChild", new XC_MethodHook() {
             @Override protected void afterHookedMethod(MethodHookParam p) {
                 if (p.hasThrowable() || p.args.length != 1 || !(p.args[0] instanceof View cell)) return;
