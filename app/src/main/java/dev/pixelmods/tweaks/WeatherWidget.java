@@ -18,7 +18,11 @@ final class WeatherWidget {
                 if (info == null || info.provider == null) return;
                 switch (info.provider.getPackageName()) {
                     case "com.google.android.apps.weather" -> fitTemperatures(host);
-                    case "com.appslab.materialyou.widgetspro", "com.google.android.calendar" -> HomeWidgets.weekdays(host);
+                    case "com.appslab.materialyou.widgetspro" -> {
+                        HomeWidgets.weekdays(host);
+                        WidgetActions.bind(host, info.provider.getClassName());
+                    }
+                    case "com.google.android.calendar" -> HomeWidgets.weekdays(host);
                     case "com.google.android.apps.translate" -> HomeWidgets.actions(host);
                 }
             }

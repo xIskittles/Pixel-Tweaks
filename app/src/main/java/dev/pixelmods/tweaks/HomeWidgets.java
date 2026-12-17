@@ -72,6 +72,7 @@ final class HomeWidgets {
     }
 
     static void install(ClassLoader cl) {
+        WidgetActions.install(cl);
         XposedBridge.hookAllMethods(AppWidgetHostView.class, "updateAppWidget", new XC_MethodHook() {
             @Override protected void beforeHookedMethod(MethodHookParam param) {
                 AppWidgetHostView host = (AppWidgetHostView)param.thisObject;
