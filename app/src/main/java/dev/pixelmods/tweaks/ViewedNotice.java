@@ -2,10 +2,7 @@ package dev.pixelmods.tweaks;
 
 import android.graphics.*;
 import android.graphics.drawable.Drawable;
-import android.app.KeyguardManager;
 import android.view.View;
-import android.view.ViewGroup;
-import java.util.WeakHashMap;
 import java.util.Set;
 import de.robv.android.xposed.XC_MethodHook;
 import de.robv.android.xposed.XposedBridge;
@@ -58,14 +55,7 @@ final class ViewedNotice extends Drawable {
 
     static void install(ClassLoader cl) {
         Class<?> coordinator = findClassIfExists("com.android.systemui.statusbar.notification.collection.coordinator.LockScreenMinimalismCoordinator", cl);
-        Class<?> stack = findClassIfExists("com.android.systemui.statusbar.notification.stack.NotificationStackScrollLayout", cl);
-        if (coordinator == null || stack == null) return;
-        XposedBridge.hookAllMethods(stack, "dispatchDraw", new XC_MethodHook() {
-            @Override protected void afterHookedMethod(MethodHookParam p) {
-                try { observe((ViewGroup)p.thisObject); }
-                catch (RuntimeException | LinkageError unavailable) { /* Preserve native cards. */ }
-            }
-        });
+        if (coordinator == null) return;
         XposedBridge.hookAllMethods(coordinator, "attach", new XC_MethodHook() {
             @Override protected void afterHookedMethod(MethodHookParam param) {
                 if (getObjectField(param.thisObject, "unseenNotifications") instanceof Set<?> set)
@@ -74,61 +64,13 @@ final class ViewedNotice extends Drawable {
         });
     }
 
-    // Scope the confirmation to this posted version. SystemUI can reuse the
-    // entry and its row for a new message with the same notification key.
-    private static final WeakHashMap<Object, Boolean> confirmed = new WeakHashMap<>();
-    private static final Rect visible = new Rect();
-
-    private static Object entry(View row) {
-        Object adapter = getObjectField(row, "mEntryAdapter");
-        return adapter != null && adapter.getClass().getName().endsWith(".NotificationEntryAdapter")
-                ? getObjectField(adapter, "entry") : null;
-    }
-
-    private static boolean open(ViewGroup stack) {
-        return getIntField(stack, "mStatusBarState") == 0 && getBooleanField(stack, "mIsExpanded")
-                && getFloatField(stack, "mQsExpansionFraction") < .01f
-                && stack.isShown() && stack.getAlpha() > .9f && stack.getTransitionAlpha() > .9f
-                && SplitShade.notificationListOpen();
-    }
-
-    private static boolean showing(View row) {
-        if (!row.isShown() || row.getAlpha() < .9f || row.getTransitionAlpha() < .9f
-                || getBooleanField(row, "mInShelf") || !row.getLocalVisibleRect(visible)) return false;
-        int height = getIntField(row, "mActualHeight");
-        return height > 0 && Math.min(height, visible.bottom) - visible.top >= height / 2;
-    }
-
-    private static void observe(ViewGroup stack) {
-        if (unseen == null || !open(stack)) return;
-        for (int i = 0; i < stack.getChildCount(); i++) {
-            View row = stack.getChildAt(i);
-            if (!row.getClass().getName().endsWith(".ExpandableNotificationRow")) continue;
-            Object item = entry(row);
-            if (item == null) continue;
-            Object post = getObjectField(item, "mSbn");
-            if (post == null || confirmed.containsKey(post) || !showing(row)) continue;
-            KeyguardManager keyguard = stack.getContext().getSystemService(KeyguardManager.class);
-            if (keyguard == null || keyguard.isKeyguardLocked() || keyguard.isDeviceLocked()) return;
-            confirmed.put(post, false);
-            stack.postDelayed(() -> {
-                confirmed.remove(post);
-                try {
-                    if (row.getParent() == stack && stack.isAttachedToWindow() && open(stack)
-                            && !keyguard.isKeyguardLocked() && !keyguard.isDeviceLocked()
-                            && showing(row) && entry(row) == item && getObjectField(item, "mSbn") == post)
-                        confirmed.put(post, true);
-                } catch (RuntimeException | LinkageError unavailable) { /* Leave unconfirmed. */ }
-            }, 200);
-        }
-    }
-
     static boolean seen(View row) {
         if (unseen == null || row == null) return false;
         try {
-            Object item = entry(row);
-            return item != null && !unseen.contains(item)
-                    && Boolean.TRUE.equals(confirmed.get(getObjectField(item, "mSbn")));
+            Object adapter = getObjectField(row, "mEntryAdapter");
+            if (adapter == null || !adapter.getClass().getName().endsWith(".NotificationEntryAdapter")) return false;
+            Object entry = getObjectField(adapter, "entry");
+            return entry != null && !unseen.contains(entry);
         } catch (RuntimeException | LinkageError unavailable) { return false; }
     }
 

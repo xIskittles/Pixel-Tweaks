@@ -184,11 +184,6 @@ final class SplitShade {
         return consume;
     }
 
-    static boolean notificationListOpen() {
-        return panel != null && !quick && state() == 0 && !keyguardExiting()
-                && getFloatField(panel, "mExpandedFraction") >= .99f;
-    }
-
     static boolean keyguardExiting() {
         if (panel == null) return false;
         try {
