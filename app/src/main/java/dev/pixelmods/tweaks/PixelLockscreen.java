@@ -149,6 +149,7 @@ final class PixelLockscreen implements ViewTreeObserver.OnPreDrawListener, ViewT
         if (keyguard == null) return;
         ViewedNotice.install(cl);
         ClockSettle.install(cl);
+        FlexOptics.install(cl);
         installPaging(cl);
         // Pixel chooses the vertical layout when there is no next alarm.
         // Keep the small clock row horizontal before it measures its children.
@@ -779,6 +780,8 @@ final class PixelLockscreen implements ViewTreeObserver.OnPreDrawListener, ViewT
 
     private final LockGeometry largeGeometry = new LockGeometry();
 
+    private final FlexOptics optics = new FlexOptics();
+
     private void layoutLarge(View big, View row, View glance, View sensor) {
         float dp = root.getResources().getDisplayMetrics().density;
         float center = root.getWidth() * .5f, width = root.getWidth() - 32 * dp;
@@ -797,6 +800,7 @@ final class PixelLockscreen implements ViewTreeObserver.OnPreDrawListener, ViewT
             largeDate.restore();
             return;
         }
+        FlexOptics.place(big, optics);
         float sy = largeGeometry.scale;
         float sx = Math.min(width / big.getWidth(), Math.min(largeClockScaleX, sy * 1.1f));
         // The thinner AOD digits have a larger optical inset than the bold lock face.
