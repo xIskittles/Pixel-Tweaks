@@ -1018,6 +1018,7 @@ public class MainHook implements IXposedHookLoadPackage {
         }
 
         TelegramNotice.install(lp.classLoader);
+        LockGlass.systemUI(lp.classLoader);
         EmptyTrophy.install(lp.classLoader);
         SplitShade.install(lp.classLoader, controller -> lcNpvc = controller);
 
@@ -1051,6 +1052,7 @@ public class MainHook implements IXposedHookLoadPackage {
 
     // ======== Pixel Launcher: dock search width (only this, nothing else) ========
     private static void initLauncherQsb(XC_LoadPackage.LoadPackageParam lp) {
+        LockGlass.launcher(lp.classLoader);
         LauncherDock.install(lp.classLoader);
         TelegramNotice.installRecents(lp.classLoader);
         HomeWidgets.install(lp.classLoader);

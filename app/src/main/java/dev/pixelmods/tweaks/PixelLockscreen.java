@@ -274,6 +274,16 @@ final class PixelLockscreen implements ViewTreeObserver.OnPreDrawListener, ViewT
         }
     }
 
+    private void centerDots(View indicator) {
+        if (indicator == null || indicator.getWidth() == 0 || !(indicator.getParent() instanceof View parent)) {
+            dots.restore();
+            return;
+        }
+        float middle = (indicator.getWidth() + indicator.getPaddingLeft() - indicator.getPaddingRight()) / 2f;
+        dots.place(indicator, parent.getWidth() / 2f - indicator.getTranslationX(),
+                indicator.getTop(), middle, 1, 1);
+    }
+
     private float pageSpacing(View indicator, float doze) {
         // PagerDots becomes INVISIBLE in doze even when the pages still exist.
         // Do not start a second layout animation at the end of the AOD fade.
@@ -535,13 +545,16 @@ final class PixelLockscreen implements ViewTreeObserver.OnPreDrawListener, ViewT
             }
         }
         positionLabel(area, start, end);
+        if (glance instanceof ViewGroup card) LockGlass.smartspace(card,
+                XposedHelpers.getFloatField(XposedHelpers.getObjectField(stack, "mAmbientState"), "mDozeAmount"));
         updateListFade(big != null && (time == null || shown(big)), time != null && slot != null);
         if (holdingList && glance != null && (time != null || glance.getTop() > 90 * root.getResources().getDisplayMetrics().density))
             fadeCard(glance, listAlpha);
         else fadeCard(null, 1);
         if (big != null && sensor != null && sensor.getTop() > 0) {
-            if (time == null) resetSmall(false);
+            if (time == null) resetSmall(false, glance == null);
             layoutLarge(big, bigRow, glance, sensor);
+            if (time == null && glance != null) centerDots(glance.findViewById(dotsId));
         }
         if (time == null || slot == null || sensor == null || sensor.getTop() <= 0) {
             if (big == null) resetSmall(false);
@@ -637,10 +650,7 @@ final class PixelLockscreen implements ViewTreeObserver.OnPreDrawListener, ViewT
         float clearance = glance == null ? 0 : doze * entry * entry * 48 * dp;
         if (clearance > 0) root.postInvalidateOnAnimation();
         placeCard(glance, geometry.cardTop - inner * k + clearance, width, k);
-        if (shown(indicator)) {
-            float middle = (indicator.getWidth() + indicator.getPaddingLeft() - indicator.getPaddingRight()) / 2f;
-            dots.place(indicator, glance.getWidth() / 2f, indicator.getTop(), middle, 1, 1);
-        } else dots.restore();
+        centerDots(indicator);
         // The pulse card is drawn in a separate stack, outside the burn-in layer.
         // Match its top to the actual AOD card, and let the compact strip return
         // only after SystemUI finishes fading out the expanded notification.
@@ -981,7 +991,9 @@ final class PixelLockscreen implements ViewTreeObserver.OnPreDrawListener, ViewT
 
     private void resetSmall() { resetSmall(true); }
 
-    private void resetSmall(boolean clearHeader) {
+    private void resetSmall(boolean clearHeader) { resetSmall(clearHeader, true); }
+
+    private void resetSmall(boolean clearHeader, boolean clearDots) {
         restoreIcons();
         pulseOffset = 0;
         currentMedia = null;
@@ -997,7 +1009,7 @@ final class PixelLockscreen implements ViewTreeObserver.OnPreDrawListener, ViewT
         pageSpace = -1;
         if (pageDots != null) pageDots.setTransitionAlpha(1);
         pageDots = null;
-        dots.restore();
+        if (clearDots) dots.restore();
         aod.restore();
         clearRim();
         resetStack();

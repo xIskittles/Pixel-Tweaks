@@ -16,6 +16,8 @@ final class WeatherWidget {
                 AppWidgetHostView host = (AppWidgetHostView)param.thisObject;
                 AppWidgetProviderInfo info = host.getAppWidgetInfo();
                 if (info == null || info.provider == null) return;
+                if (host.getClass().getName().endsWith(".CommunalAppWidgetHostView"))
+                    LockGlass.widget(host, info.provider.getPackageName());
                 switch (info.provider.getPackageName()) {
                     case "com.google.android.apps.weather" -> fitTemperatures(host);
                     case "com.appslab.materialyou.widgetspro" -> {

@@ -59,6 +59,11 @@ final class EmptyTrophy extends Drawable {
                     boolean normal = message.equalsIgnoreCase("Уведомлений нет")
                             || message.equalsIgnoreCase("Нет уведомлений")
                             || message.equalsIgnoreCase("No notifications");
+                    if (normal && (top == null || top instanceof EmptyTrophy)) {
+                        Matrix lift = new Matrix();
+                        lift.setTranslate(0, -16 * v.getResources().getDisplayMetrics().density);
+                        v.setAnimationMatrix(lift);
+                    } else if (top instanceof EmptyTrophy) v.setAnimationMatrix(null);
                     if (normal && top == null) {
                         text.setCompoundDrawablePadding(Math.round(12 * text.getResources().getDisplayMetrics().density));
                         text.setCompoundDrawables(null, new EmptyTrophy(text), null, null);
