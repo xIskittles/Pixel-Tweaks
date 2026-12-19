@@ -647,7 +647,7 @@ public class MainHook implements IXposedHookLoadPackage {
                                     "com.android.systemui.qs.tileimpl.QSTileImpl$DrawableIcon", tcl);
                             android.graphics.drawable.Drawable base = ctx.getDrawable(id).mutate();
                             icon = XposedHelpers.newInstance(drIcon, idle
-                                    ? WifiOutline.create(ctx.getResources(), base) : new WifiOffThick(base));
+                                    ? WifiDisconnected.create(ctx.getResources(), base) : new WifiOffThick(base));
                         } catch (Throwable t) {
                             Class<?> resIcon = XposedHelpers.findClass(
                                     "com.android.systemui.qs.tileimpl.QSTileImpl$ResourceIcon", tcl);
