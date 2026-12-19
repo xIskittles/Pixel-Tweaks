@@ -116,6 +116,7 @@ final class LockGlass {
                     }
                 },new IntentFilter(STYLE),Context.RECEIVER_EXPORTED);
                 registered = true;
+                WallpaperSoftener.start(c);
                 send(c, new Intent(REQUEST).setPackage(HOME));
             }
         });

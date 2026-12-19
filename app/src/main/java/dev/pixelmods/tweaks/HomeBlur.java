@@ -2,6 +2,10 @@ package dev.pixelmods.tweaks;
 
 import android.app.Activity;
 import android.graphics.*;
+import android.content.*;
+import android.app.WallpaperManager;
+import android.graphics.drawable.BitmapDrawable;
+import static dev.pixelmods.tweaks.WallpaperSoftener.*;
 import android.graphics.drawable.Drawable;
 import android.provider.Settings;
 import android.view.*;
@@ -9,7 +13,7 @@ import android.widget.*;
 import de.robv.android.xposed.*;
 
 final class HomeBlur {
-    private static final String KEY = "pixel_tweaks_home_blur";
+
     private static final int BUTTON = 0x5054424c;
 
     private static int strength(Activity a) {
@@ -23,11 +27,59 @@ final class HomeBlur {
             @Override protected void afterHookedMethod(MethodHookParam p) {
                 Activity a = (Activity)p.thisObject;
                 View decor = a.getWindow().getDecorView();
+                if (XposedHelpers.getAdditionalInstanceField(a,KEY)==null) {
+                    BroadcastReceiver receiver=new BroadcastReceiver() {
+                        @Override public void onReceive(Context ctx,Intent i) {
+                            if (READY.equals(i.getAction())) {
+                                if (!UI.equals(getSentFromPackage())) return;
+                                Bitmap image=i.getParcelableExtra("image",Bitmap.class);
+                                if (image==null) {
+                                    if (decor.getBackground() instanceof Backdrop b && b.image==null
+                                            && b.strength>=10) send(a,new Intent(REQUEST).setPackage(UI));
+                                    return;
+                                }
+                                if (!(decor.getBackground() instanceof Backdrop b)
+                                        || b.strength!=i.getIntExtra("value",-1)
+                                        || b.id!=i.getIntExtra("id",-1)) return;
+                                BitmapDrawable layer=new BitmapDrawable(a.getResources(),image);
+                                layer.setFilterBitmap(true);
+                                b.setDrawable(0,layer);
+                                b.image=layer;
+                                layer.setAlpha(180);
+                                if (!a.getSystemService(android.app.KeyguardManager.class).isKeyguardLocked())
+                                    fade(layer);
+                            } else if (Intent.ACTION_SCREEN_OFF.equals(i.getAction())) {
+                                if (decor.getBackground() instanceof Backdrop b && b.image!=null)
+                                    b.image.setAlpha(180);
+                            } else if (Intent.ACTION_USER_PRESENT.equals(i.getAction())) {
+                                if (decor.getBackground() instanceof Backdrop b && b.image!=null)
+                                    fade(b.image);
+                            } else updateBackground(a,decor);
+                        }
+                    };
+                    IntentFilter filter=new IntentFilter(READY);
+                    filter.addAction(Intent.ACTION_WALLPAPER_CHANGED);
+                    filter.addAction(Intent.ACTION_USER_PRESENT);
+                    filter.addAction(Intent.ACTION_SCREEN_OFF);
+                    a.registerReceiver(receiver,filter,Context.RECEIVER_EXPORTED);
+                    XposedHelpers.setAdditionalInstanceField(a,KEY,receiver);
+                }
                 decor.post(() -> updateBackground(a, decor));
             }
         };
+        XposedBridge.hookAllMethods(launcher,"onDestroy",new XC_MethodHook() {
+            @Override protected void beforeHookedMethod(MethodHookParam p) {
+                Activity a=(Activity)p.thisObject;
+                Object receiver=XposedHelpers.removeAdditionalInstanceField(a,KEY);
+                if(receiver instanceof BroadcastReceiver r) a.unregisterReceiver(r);
+            }
+        });
         XposedBridge.hookAllMethods(launcher, "onCreate", update);
         XposedBridge.hookAllMethods(launcher, "onResume", update);
+    }
+
+    private static void fade(Drawable d) {
+        android.animation.ObjectAnimator.ofInt(d,"alpha",d.getAlpha(),255).setDuration(280).start();
     }
 
     private static void updateBackground(Activity a, View decor) {
@@ -39,11 +91,13 @@ final class HomeBlur {
             return;
         }
         try {
-            if (old instanceof Backdrop b && b.strength == value) return;
+            int id=WallpaperManager.getInstance(a).getWallpaperId(WallpaperManager.FLAG_SYSTEM);
+            if (old instanceof Backdrop b && b.strength == value && b.id==id) return;
             Drawable blur = (Drawable)XposedHelpers.callMethod(
                     XposedHelpers.callMethod(decor,"getViewRootImpl"),"createBackgroundBlurDrawable");
             XposedHelpers.callMethod(blur,"setBlurRadius",Math.min(180, Math.round(value * decor.getResources().getDisplayMetrics().widthPixels / 960f)));
-            decor.setBackground(new Backdrop(old instanceof Backdrop b ? b.original : old,blur,value));
+            decor.setBackground(new Backdrop(old instanceof Backdrop b ? b.original : old,blur,value,id));
+            if (value>=10) send(a,new Intent(REQUEST).setPackage(UI));
         } catch (RuntimeException | LinkageError unavailable) {
             XposedBridge.log("Pixel Tweaks wallpaper blur: "+unavailable);
         }
@@ -52,8 +106,11 @@ final class HomeBlur {
     private static final class Backdrop extends android.graphics.drawable.LayerDrawable {
         final Drawable original;
         final int strength;
-        Backdrop(Drawable original, Drawable blur, int strength) {
+        final int id;
+        Drawable image;
+        Backdrop(Drawable original, Drawable blur, int strength,int id) {
             super(original == null ? new Drawable[]{blur} : new Drawable[]{blur,original});
+            this.id=id;
             this.original = original;
             this.strength = strength;
         }
