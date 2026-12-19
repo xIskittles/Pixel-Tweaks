@@ -32,7 +32,7 @@ final class WallpaperSoftener {
                         WallpaperManager wm=WallpaperManager.getInstance(c);
                         int id=wm.getWallpaperId(WallpaperManager.FLAG_SYSTEM);
                         if (wm.getWallpaperInfo()!=null) return;
-                        Bitmap result=render(wm,n);
+                        Bitmap result=render(wm,n,WallpaperManager.FLAG_SYSTEM);
                         if (result!=null && id==wm.getWallpaperId(WallpaperManager.FLAG_SYSTEM)) {
                             send(c,new Intent(READY).setPackage(HOME).putExtra("value",n)
                                     .putExtra("image",result).putExtra("id",id));
@@ -50,10 +50,10 @@ final class WallpaperSoftener {
         send(c,new Intent(READY).setPackage(HOME));
     }
 
-    private static Bitmap render(WallpaperManager wm,int strength) throws java.io.IOException {
+    static Bitmap render(WallpaperManager wm,int strength,int which) throws java.io.IOException {
         BitmapFactory.Options opts=new BitmapFactory.Options();
         opts.inJustDecodeBounds=true;
-        try (ParcelFileDescriptor file=wm.getWallpaperFile(WallpaperManager.FLAG_SYSTEM)) {
+        try (ParcelFileDescriptor file=wm.getWallpaperFile(which)) {
             if (file==null) return null;
             BitmapFactory.decodeFileDescriptor(file.getFileDescriptor(),null,opts);
         }
@@ -62,7 +62,7 @@ final class WallpaperSoftener {
         opts.inJustDecodeBounds=false;
         opts.inSampleSize=Math.max(1,Integer.highestOneBit(w/216));
         Bitmap source;
-        try (ParcelFileDescriptor file=wm.getWallpaperFile(WallpaperManager.FLAG_SYSTEM)) {
+        try (ParcelFileDescriptor file=wm.getWallpaperFile(which)) {
             if (file==null) return null;
             source=BitmapFactory.decodeFileDescriptor(file.getFileDescriptor(),null,opts);
         }

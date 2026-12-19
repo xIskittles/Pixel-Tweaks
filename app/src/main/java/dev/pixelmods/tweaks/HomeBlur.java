@@ -46,13 +46,14 @@ final class HomeBlur {
         try {
             Class<?> type=XposedHelpers.findClassIfExists("n51",background.getClass().getClassLoader());
             if(type==null) return;
+            LockGlass.watchPaint(type.getClassLoader());
             for(java.lang.reflect.Method method:type.getDeclaredMethods()){
                 if(!method.getName().equals("p") || method.getReturnType()!=Bitmap.class ||
                     !java.util.Arrays.equals(method.getParameterTypes(),new Class<?>[]{float.class,int.class,int.class})) continue;
                 XposedBridge.hookMethod(method,new XC_MethodHook(){
                     protected void beforeHookedMethod(MethodHookParam p){
                         Bitmap image=filtered;
-                        if(image!=null) p.setResult(image);
+                        if(image!=null) { p.setResult(image); LockGlass.scheduleCrop(); }
                     }
                 });
                 bound=true;
