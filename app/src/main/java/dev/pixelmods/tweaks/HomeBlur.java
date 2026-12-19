@@ -21,6 +21,23 @@ final class HomeBlur {
     }
 
     private static boolean softened;
+    private static final java.util.WeakHashMap<Drawable,Integer> suppressed=new java.util.WeakHashMap<>();
+    private static void suspendBlur(Drawable layer) {
+        try {
+            int radius=XposedHelpers.getIntField(layer,"mBlurRadius");
+            if(radius>0) {
+                suppressed.put(layer,radius);
+                XposedHelpers.callMethod(layer,"setBlurRadius",0);
+            }
+        } catch(RuntimeException | LinkageError ignored) {}
+    }
+    private static void restoreBlur() {
+        suppressed.forEach((layer,radius)->{
+            try { XposedHelpers.callMethod(layer,"setBlurRadius",radius); }
+            catch(RuntimeException | LinkageError ignored) {}
+        });
+        suppressed.clear();
+    }
     // Feed the installed PL Enhanced glass renderer the same image as the launcher.
     private static volatile Bitmap filtered;
     private static boolean bound;
@@ -75,7 +92,10 @@ final class HomeBlur {
                     XposedHelpers.setAdditionalInstanceField(p.thisObject,KEY,glass);
 
                 }
-                if(Boolean.TRUE.equals(glass)) p.setResult(null);
+                if(Boolean.TRUE.equals(glass)) {
+                    suspendBlur((Drawable)p.thisObject);
+                    p.setResult(null);
+                }
             }
         });
         Class<?> launcher = XposedHelpers.findClassIfExists("com.android.launcher3.Launcher", cl);
@@ -102,6 +122,9 @@ final class HomeBlur {
                                 layer.setFilterBitmap(true);
                                 softened=true;
                                 filtered=image;
+                                // The temporary fullscreen blur must leave the compositor too.
+                                suspendBlur(b.getDrawable(0));
+                                suppressed.remove(b.getDrawable(0));
                                 b.setDrawable(0,layer);
                                 redrawGlass(decor);
                                 b.image=layer;
@@ -157,6 +180,7 @@ final class HomeBlur {
         if (value == 0) {
             filtered=null;
             softened=false;
+            restoreBlur();
             if (old instanceof Backdrop b) {
                 decor.setBackground(b.original);
                 redrawGlass(decor);

@@ -24,6 +24,42 @@ final class LockGlass {
     private static int[] style = new int[12];
     static { style[0] = style[6] = -1; }
     private static long lastRead;
+    private static final java.util.WeakHashMap<ViewGroup,String> widgets=new java.util.WeakHashMap<>();
+    private static final java.util.WeakHashMap<View,Boolean> surfaces=new java.util.WeakHashMap<>();
+    private static final AtomicBoolean pending=new AtomicBoolean();
+    private static boolean active,hubActive;
+
+    private static int outline(Context c,String key) {
+        String token=pref(c,key+"_material");
+        if(token.matches("[a-z_]{1,60}")) {
+            boolean dark=(c.getResources().getConfiguration().uiMode & 48)==32;
+            int id=c.getResources().getIdentifier("system_"+token+(dark?"_dark":"_light"),"color","android");
+            if(id!=0) return c.getColor(id);
+        }
+        Object raw=value(c,key);
+        return raw instanceof Integer i ? i : c.getColor(android.R.color.system_accent1_100);
+    }
+
+    private static void observe(Context c) {
+        Handler handler=new Handler(Looper.getMainLooper());
+        Runnable update=()->refresh(c);
+        android.database.ContentObserver observer=new android.database.ContentObserver(handler) {
+            @Override public void onChange(boolean self, Uri uri) {
+                String key=uri==null?null:uri.getLastPathSegment();
+                if(key!=null && key.startsWith("xposed_") && !key.startsWith("xposed_smartspace")
+                        && !key.startsWith("xposed_widget")) return;
+                handler.removeCallbacks(update);
+                handler.postDelayed(update,180);
+            }
+        };
+        try { c.getContentResolver().registerContentObserver(PREFS,true,observer); }
+        catch(RuntimeException ignored) { /* onResume still refreshes settings */ }
+        IntentFilter filter=new IntentFilter(Intent.ACTION_CONFIGURATION_CHANGED);
+        filter.addAction(Intent.ACTION_WALLPAPER_CHANGED);
+        c.registerReceiver(new BroadcastReceiver(){
+            public void onReceive(Context ctx,Intent i){observer.onChange(false,null);}
+        },filter,Context.RECEIVER_NOT_EXPORTED);
+    }
 
     private static Object value(Context c, String key) {
         Bundle result = c.getContentResolver().call(PREFS, "read", "xposed_" + key, null);
@@ -46,7 +82,9 @@ final class LockGlass {
     }
 
     private static void refresh(Context c) {
+        pending.set(true);
         if (!reading.compareAndSet(false,true)) return;
+        pending.set(false);
         new Thread(() -> {
             try {
                 int[] values = new int[12];
@@ -58,13 +96,12 @@ final class LockGlass {
                     values[n++] = slider(c,name+"glassoutlinewidth",1);
                     values[n++] = slider(c,name+"glassoutlineopacity",15);
                     values[n++] = slider(c,name+"glassvibrancy",0);
-                    Object color = value(c,name+"glassoutlinecolor");
-                    values[n++] = color instanceof Integer i ? i : 0xff0c5c50;
+                    values[n++] = outline(c,name+"glassoutlinecolor");
                 }
                 send(c, new Intent(STYLE).setPackage(UI).putExtra("glass",values));
             } catch (RuntimeException ignored) {
                 // A missing or disabled provider leaves the stock surfaces intact.
-            } finally { reading.set(false); }
+            } finally { reading.set(false); if(pending.getAndSet(false)) refresh(c); }
         }, "PixelGlass").start();
     }
 
@@ -80,10 +117,11 @@ final class LockGlass {
                             if (UI.equals(getSentFromPackage())) refresh(c);
                         }
                     }, new IntentFilter(REQUEST), Context.RECEIVER_EXPORTED);
+                    observe(c);
                     registered = true;
                 }
                 long now = SystemClock.elapsedRealtime();
-                if (lastRead == 0 || now - lastRead > 30000) {
+                if (lastRead == 0 || now - lastRead > 3000) {
                     lastRead = now;
                     refresh(c);
                 }
@@ -111,6 +149,9 @@ final class LockGlass {
                         }
                         if (!java.util.Arrays.equals(style,next)) {
                             style = next;
+                            for(View v:surfaces.keySet()) v.invalidate();
+                            for(ViewGroup host:new java.util.ArrayList<>(widgets.keySet()))
+                                if(host.isAttachedToWindow()) host.requestLayout();
                             android.util.Log.i("PixelGlass","Style " + java.util.Arrays.toString(next));
                         }
                     }
@@ -134,6 +175,7 @@ final class LockGlass {
     }
 
     static void widget(ViewGroup host, String pkg) {
+        widgets.put(host,pkg);
         if (host.getChildCount() != 1) return;
         View bg = host.findViewById(android.R.id.background);
         if (bg == null && "com.appslab.materialyou.widgetspro".equals(pkg)) bg = host.getChildAt(0);
@@ -158,30 +200,76 @@ final class LockGlass {
         Clear(Drawable original) { super(Color.TRANSPARENT); this.original = original; }
     }
 
+    // BackgroundBlurDrawable registers a compositor region independently of the view.
+    // Stop it before the shade or launcher becomes visible, even if the view never draws again.
+    static void setActive(boolean show,boolean hub) {
+        if(active==show && hubActive==hub) return;
+        hubActive=hub;
+        active=show;
+        for(View v:surfaces.keySet()) {
+            if(v.getBackground() instanceof Surface s) { s.sync(v); v.invalidate(); }
+        }
+    }
+
+    private static final View.OnAttachStateChangeListener lifecycle=new View.OnAttachStateChangeListener(){
+        public void onViewAttachedToWindow(View v) {
+            if(v.getBackground() instanceof Surface s) s.sync(v);
+        }
+        public void onViewDetachedFromWindow(View v) {
+            if(v.getBackground() instanceof Surface s) s.radius(0);
+        }
+    };
+
     private static final class Surface extends LayerDrawable {
         final Drawable original;
         final int[] config;
-        Surface(Drawable original, Drawable[] layers) {
+        final int target;
+        final boolean widget;
+        int current=-1;
+        Surface(Drawable original, Drawable[] layers,int target,boolean widget) {
             super(layers);
+            this.target=target;
+            this.widget=widget;
             this.original = original;
             config = style;
+        }
+        void radius(int next) {
+            if(current==next || getNumberOfLayers()<2) return;
+            try {
+                callMethod(getDrawable(0),"setBlurRadius",next);
+                current=next;
+            } catch(RuntimeException | LinkageError ignored) {}
+        }
+        void sync(View v) {
+            radius((widget?hubActive:active) && v.isAttachedToWindow() && v.isShown() && v.getWindowVisibility()==View.VISIBLE
+                    && v.getAlpha()>.01f && getAlpha()>0 ? target:0);
+        }
+        @Override public void draw(Canvas canvas) {
+            if(widget?hubActive:active) super.draw(canvas);
+        }
+        @Override public boolean setVisible(boolean visible,boolean restart) {
+            boolean changed=super.setVisible(visible,restart);
+            if(!visible) radius(0);
+            else if(getCallback() instanceof View v) sync(v);
+            return changed;
         }
     }
 
     private static void apply(View v, int index, float doze) {
         Drawable old = v.getBackground();
         if (style[index] < 0 || doze >= .99f) {
-            if (old instanceof Surface s) v.setBackground(s.original);
+            if (old instanceof Surface s) { s.radius(0); v.setBackground(s.original); }
             return;
         }
         if (!v.isAttachedToWindow() || v.getHeight() == 0) return;
         if (old instanceof Surface s && s.config == style) {
             int alpha = Math.round(255*(1-doze));
             if (s.getAlpha()!=alpha) s.setAlpha(alpha);
+            s.sync(v);
             return;
         }
         float dp = v.getResources().getDisplayMetrics().density;
-        float radius = Math.min(v.getHeight()/2f, 27*dp);
+        float radius = Math.min(v.getHeight()/2f, 24*dp);
         GradientDrawable tint = new GradientDrawable();
         tint.setCornerRadius(radius);
         boolean dark = (v.getResources().getConfiguration().uiMode & 48) == 32;
@@ -198,12 +286,16 @@ final class LockGlass {
         try {
             Drawable blur = (Drawable)callMethod(callMethod(v,"getViewRootImpl"),"createBackgroundBlurDrawable");
             callMethod(blur,"setCornerRadius",radius);
-            callMethod(blur,"setBlurRadius",Math.round(style[index+1]*dp));
+            callMethod(blur,"setBlurRadius",0);
             layers = new Drawable[]{blur,tint};
         } catch (RuntimeException | LinkageError unavailable) { /* Tint-only fallback. */ }
-        Surface surface = new Surface(old instanceof Surface s ? s.original : old,layers);
+        if(old instanceof Surface previous) previous.radius(0);
+        if(surfaces.put(v,true)==null) v.addOnAttachStateChangeListener(lifecycle);
+        Surface surface = new Surface(old instanceof Surface s ? s.original : old,layers,
+                Math.round(style[index+1]*dp),index==6);
         surface.setAlpha(Math.round(255*(1-doze)));
         v.setBackground(surface);
+        surface.sync(v);
         android.util.Log.i("PixelGlass","Applied " + index + " layers=" + layers.length);
     }
 }

@@ -220,6 +220,7 @@ final class PixelLockscreen implements ViewTreeObserver.OnPreDrawListener, ViewT
                         view.getViewTreeObserver().removeOnPreDrawListener(layout);
                         view.getViewTreeObserver().removeOnDrawListener(layout);
                         layout.reset();
+                        LockGlass.setActive(false,false);
                         layout.stack = null;
                     }
                 });
@@ -355,7 +356,8 @@ final class PixelLockscreen implements ViewTreeObserver.OnPreDrawListener, ViewT
     private void updateLockBlur(int status) {
         if (lockLevel==-2) return;
         try {
-            if (status!=1 || !shown(root) || root.getWidth()>=root.getHeight()) {
+            if (status!=1 || SplitShade.keyguardExiting() || !shown(root) || root.getWidth()>=root.getHeight()) {
+                if(lockBlur!=null && lastRadius!=0) { XposedHelpers.callMethod(lockBlur,"setBlurRadius",0); lastRadius=0; }
                 if (blurHost!=null && blurHost.getBackground()==lockBlur) blurHost.setBackground(null);
                 lockLevel=-1;
                 return;
@@ -375,6 +377,7 @@ final class PixelLockscreen implements ViewTreeObserver.OnPreDrawListener, ViewT
             float doze=clamp(XposedHelpers.getFloatField(XposedHelpers.getObjectField(stack,"mAmbientState"),"mDozeAmount"),0f,1f);
             int radius=Math.round(lockLevel*root.getWidth()/960f*(1-doze));
             if(radius==0) {
+                if(lockBlur!=null && lastRadius!=0) { XposedHelpers.callMethod(lockBlur,"setBlurRadius",0); lastRadius=0; }
                 if(lockBlur!=null && blurHost.getBackground()==lockBlur) blurHost.setBackground(null);
                 return;
             }
@@ -397,6 +400,10 @@ final class PixelLockscreen implements ViewTreeObserver.OnPreDrawListener, ViewT
             SplitShade.guardFrame();
             if (stack == null || !stack.isAttachedToWindow())
                 stack = root.getRootView().findViewById(stackId);
+            // The widget hub occludes KeyguardRootView while the device remains locked.
+            boolean keyguard=stack!=null && XposedHelpers.getIntField(stack,"mStatusBarState")==1
+                    && !SplitShade.keyguardExiting();
+            LockGlass.setActive(keyguard && shown(root) && locked(stack),keyguard);
             if (stack == null || root.getWidth() >= root.getHeight()) {
                 reset();
                 return true;
