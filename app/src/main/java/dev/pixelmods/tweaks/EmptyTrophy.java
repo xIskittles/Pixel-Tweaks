@@ -12,8 +12,7 @@ final class EmptyTrophy extends Drawable {
     private final Paint ink = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path cup = new Path();
 
-    private EmptyTrophy(TextView label) {
-        int side = Math.round(44 * label.getResources().getDisplayMetrics().density);
+    private EmptyTrophy(TextView label, int side) {
         setBounds(0, 0, side, side);
         ink.setColor(label.getContext().getColor(android.R.color.system_accent1_100));
         ink.setStrokeCap(Paint.Cap.ROUND);
@@ -64,10 +63,19 @@ final class EmptyTrophy extends Drawable {
                         lift.setTranslate(0, -16 * v.getResources().getDisplayMetrics().density);
                         v.setAnimationMatrix(lift);
                     } else if (top instanceof EmptyTrophy) v.setAnimationMatrix(null);
-                    if (normal && top == null) {
-                        text.setCompoundDrawablePadding(Math.round(12 * text.getResources().getDisplayMetrics().density));
-                        text.setCompoundDrawables(null, new EmptyTrophy(text), null, null);
-                    } else if (!normal && top instanceof EmptyTrophy) {
+                    if (normal && (top == null || top instanceof EmptyTrophy)) {
+                        float dp=text.getResources().getDisplayMetrics().density;
+                        int lines=text.getLayout()==null ? text.getLineHeight() : text.getLayout().getHeight();
+                        int spare=text.getHeight()-text.getPaddingTop()-text.getPaddingBottom()-lines
+                                -Math.round(2*dp);
+                        int gap=Math.min(Math.round(12*dp),Math.max(0,spare/7));
+                        int side=Math.min(Math.round(44*dp),spare-gap);
+                        if(side>=Math.round(16*dp)) {
+                            if(text.getCompoundDrawablePadding()!=gap) text.setCompoundDrawablePadding(gap);
+                            if(top==null || top.getBounds().height()!=side)
+                                text.setCompoundDrawables(null,new EmptyTrophy(text,side),null,null);
+                        } else if(top!=null) text.setCompoundDrawables(null,null,null,null);
+                    } else if (top instanceof EmptyTrophy) {
                         text.setCompoundDrawables(null, null, null, null);
                     }
                 });

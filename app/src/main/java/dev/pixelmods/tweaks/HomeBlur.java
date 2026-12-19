@@ -21,6 +21,29 @@ final class HomeBlur {
     }
 
     private static boolean softened;
+    // Feed the installed PL Enhanced glass renderer the same image as the launcher.
+    private static volatile Bitmap filtered;
+    private static boolean bound;
+    private static void bindGlass(Drawable background) {
+        if(bound || background==null || !background.getClass().getName().equals("sb")) return;
+        try {
+            Class<?> type=XposedHelpers.findClassIfExists("n51",background.getClass().getClassLoader());
+            if(type==null) return;
+            for(java.lang.reflect.Method method:type.getDeclaredMethods()){
+                if(!method.getName().equals("p") || method.getReturnType()!=Bitmap.class ||
+                    !java.util.Arrays.equals(method.getParameterTypes(),new Class<?>[]{float.class,int.class,int.class})) continue;
+                XposedBridge.hookMethod(method,new XC_MethodHook(){
+                    protected void beforeHookedMethod(MethodHookParam p){
+                        Bitmap image=filtered;
+                        if(image!=null) p.setResult(image);
+                    }
+                });
+                bound=true;
+                return;
+            }
+        } catch(RuntimeException | LinkageError ignored) {}
+    }
+
     static void launcher(ClassLoader cl) {
         XposedBridge.hookAllMethods(android.os.Process.class,"killProcess",new XC_MethodHook(){
             protected void beforeHookedMethod(MethodHookParam p){
@@ -35,6 +58,7 @@ final class HomeBlur {
                 }
             }
         });
+
         // PL Enhanced clears a region to expose the original wallpaper behind its glass.
         // Leave its tint and outline intact when the wallpaper is already filtered.
         Class<?> blurType=XposedHelpers.findClassIfExists("com.android.internal.graphics.drawable.BackgroundBlurDrawable",cl);
@@ -77,8 +101,9 @@ final class HomeBlur {
                                 BitmapDrawable layer=new BitmapDrawable(a.getResources(),image);
                                 layer.setFilterBitmap(true);
                                 softened=true;
+                                filtered=image;
                                 b.setDrawable(0,layer);
-                                decor.invalidate();
+                                redrawGlass(decor);
                                 b.image=layer;
                                 layer.setAlpha(180);
                                 if (!a.getSystemService(android.app.KeyguardManager.class).isKeyguardLocked())
@@ -117,19 +142,34 @@ final class HomeBlur {
         android.animation.ObjectAnimator.ofInt(d,"alpha",d.getAlpha(),255).setDuration(280).start();
     }
 
+    // Previously recorded display lists still contain the cutouts into the sharp wallpaper.
+    private static void redrawGlass(View view) {
+        bindGlass(view.getBackground());
+        view.invalidate();
+        if (view instanceof ViewGroup g)
+            for (int i=0;i<g.getChildCount();i++) redrawGlass(g.getChildAt(i));
+    }
+
     private static void updateBackground(Activity a, View decor) {
         if (!decor.isAttachedToWindow() || a.isDestroyed()) return;
         int value = strength(a);
         Drawable old = decor.getBackground();
         if (value == 0) {
+            filtered=null;
             softened=false;
-            if (old instanceof Backdrop b) decor.setBackground(b.original);
+            if (old instanceof Backdrop b) {
+                decor.setBackground(b.original);
+                redrawGlass(decor);
+            }
             return;
         }
         try {
             int id=WallpaperManager.getInstance(a).getWallpaperId(WallpaperManager.FLAG_SYSTEM);
             if (old instanceof Backdrop b && b.strength == value && b.id==id) return;
-            softened=false;
+
+            filtered=null;
+            softened=true;
+            redrawGlass(decor);
             Drawable blur = (Drawable)XposedHelpers.callMethod(
                     XposedHelpers.callMethod(decor,"getViewRootImpl"),"createBackgroundBlurDrawable");
             XposedHelpers.callMethod(blur,"setBlurRadius",Math.min(180, Math.round(value * decor.getResources().getDisplayMetrics().widthPixels / 960f)));
@@ -233,41 +273,54 @@ final class HomeBlur {
             row.setOnClickListener(vv -> edit(a,keyguard));
             View reference=list.getChildAt(1);
             list.addView(row,1);
-            row.getViewTreeObserver().addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener(){
-                @Override public boolean onPreDraw() {
-                    if(!row.isShown() || reference.getWidth()==0) return true;
-                    row.getViewTreeObserver().removeOnPreDrawListener(this);
-                    row.postOnAnimation(() -> {
-                    matchSurface(reference,row);
-                    int iconId=res(a,"id","option_entry_icon_container");
-                    matchSurface(reference.findViewById(iconId),row.findViewById(iconId));
-                    });
-                    return true;
-                }
-            });
+            bindPalette(a,row,reference,title,icon);
             refresh(a,status);
         } catch(RuntimeException e) { android.util.Log.w("PixelBlur","Picker layout unavailable",e); }
     }
 
-    // The picker applies its own wallpaper-derived palette after inflation.
-    private static void matchSurface(View source,View target) {
+    private static void bindPalette(Activity a,View row,View reference,TextView title,ImageView icon) {
+        int iconId=res(a,"id","option_entry_icon_container");
+        View src=reference.findViewById(iconId),dst=row.findViewById(iconId);
+        TextView heading=reference.findViewById(res(a,"id","option_entry_title"));
+        Bitmap sample=Bitmap.createBitmap(1,1,Bitmap.Config.ARGB_8888);
+        Canvas canvas=new Canvas(sample);
+        row.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener(){
+            final ViewTreeObserver.OnPreDrawListener listener=()->{
+                if(row.isShown() && reference.getWidth()>0){
+                    matchSurface(reference,row,canvas,sample);
+                    matchSurface(src,dst,canvas,sample);
+                    if(heading!=null && heading.getCurrentTextColor()!=title.getCurrentTextColor())
+                        title.setTextColor(heading.getCurrentTextColor());
+                    int tint=color(a,"primary");
+                    if(icon.getImageTintList()==null || icon.getImageTintList().getDefaultColor()!=tint)
+                        icon.setImageTintList(android.content.res.ColorStateList.valueOf(tint));
+                }
+                return true;
+            };
+            public void onViewAttachedToWindow(View v){ v.getViewTreeObserver().addOnPreDrawListener(listener); }
+            public void onViewDetachedFromWindow(View v){ v.getViewTreeObserver().removeOnPreDrawListener(listener); }
+            { if(row.isAttachedToWindow()) onViewAttachedToWindow(row); }
+        });
+    }
+
+    private static void matchSurface(View source,View target,Canvas canvas,Bitmap pixel) {
         if(source==null || target==null || target.getBackground()==null) return;
         Drawable bg=source.getBackground();
-        if(bg==null || source.getWidth()==0 || source.getHeight()==0) return;
-        Bitmap pixel=Bitmap.createBitmap(1,1,Bitmap.Config.ARGB_8888);
-        Canvas canvas=new Canvas(pixel);
-        canvas.translate(-source.getWidth()/2f,-source.getHeight()/2f);
+        if(bg==null || bg.getBounds().isEmpty() || source.isPressed()) return;
+        pixel.eraseColor(Color.TRANSPARENT);
+        canvas.save();
+        canvas.translate(-bg.getBounds().centerX(),-bg.getBounds().centerY());
         try {
             bg.draw(canvas);
             int tint=pixel.getPixel(0,0);
-            if(Color.alpha(tint)>0) {
-                target.getBackground().mutate().setColorFilter(new android.graphics.PorterDuffColorFilter(
-                        tint,android.graphics.PorterDuff.Mode.SRC_IN));
+            if(Color.alpha(tint)>0 && (!(target.getTag(BUTTON) instanceof Integer old) || old!=tint)) {
+                target.setTag(BUTTON,tint);
+                target.getBackground().mutate().setColorFilter(new PorterDuffColorFilter(tint,PorterDuff.Mode.SRC_IN));
                 target.invalidate();
             }
         } catch(RuntimeException ignored) {
             // Hardware-only backgrounds retain the picker's resource defaults.
-        }
+        } finally { canvas.restore(); }
     }
 
     private static void refresh(Activity a,TextView status) {

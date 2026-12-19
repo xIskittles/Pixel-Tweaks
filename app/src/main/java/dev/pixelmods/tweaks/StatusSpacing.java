@@ -40,6 +40,8 @@ final class StatusSpacing implements ViewTreeObserver.OnPreDrawListener, View.On
     private static class Ink {
         int left,right,width,height,key;
         boolean measured;
+        long retryAt;
+        int attempts;
     }
 
     static void install(ClassLoader cl) {
@@ -100,10 +102,21 @@ final class StatusSpacing implements ViewTreeObserver.OnPreDrawListener, View.On
             m.measured=false;
             return m;
         }
-        int key=v instanceof ImageView iv ? System.identityHashCode(iv.getDrawable()) : 0;
-        if(m.measured && m.width==w && m.height==h && m.key==key) return m;
-        m.key=key;m.width=w;m.height=h;
-        m.left=0;m.right=w;m.measured=true;
+        int key=contentKey(v);
+        long now=android.os.SystemClock.uptimeMillis();
+        boolean same=m.measured && m.width==w && m.height==h && m.key==key;
+        if(same && now<m.retryAt) return m;
+        if(!same) {
+            m.attempts=0;
+            m.key=key;m.width=w;m.height=h;
+            m.left=0;m.right=w;m.measured=true;
+        }
+        // A newly visible icon can still be drawing its overflow dot or a partial signal.
+        // Confirm its bounds after the icon animation and after the shade settles.
+        m.attempts++;
+        long delay=m.attempts==1?280:700;
+        m.retryAt=m.attempts<3?now+delay:Long.MAX_VALUE;
+        if(m.attempts<3) group.postInvalidateDelayed(delay+16);
         if(w<1 || h<1 || w>512 || h>256) return m;
         Bitmap bmp=Bitmap.createBitmap(w,h,Bitmap.Config.ARGB_8888);
         try {
@@ -111,16 +124,31 @@ final class StatusSpacing implements ViewTreeObserver.OnPreDrawListener, View.On
             int[] pixels=new int[w*h];
             bmp.getPixels(pixels,0,w,0,0,w,h);
             int l=w,r=0;
-            for(int i=0;i<pixels.length;i++) if((pixels[i]>>>24)>=50){
+            for(int i=0;i<pixels.length;i++) if((pixels[i]>>>24)>=12){
                 int x=i%w;
                 l=Math.min(l,x);r=Math.max(r,x+1);
             }
-            if(r>l){m.left=l;m.right=r;}
+            if(r>l && (r-l>4.5f*dp || m.attempts>=3)){
+                m.left=l;
+                m.right=r;
+            }
         } catch(RuntimeException ignored) {
             // Hardware-only icons keep their layout bounds.
         } finally {bmp.recycle();}
 
         return m;
+    }
+
+    private static int contentKey(View v) {
+        if(v.getVisibility()!=View.VISIBLE) return 0;
+        if(v instanceof ImageView image) {
+            android.graphics.drawable.Drawable d=image.getDrawable();
+            return d==null?0:31*System.identityHashCode(d)+d.getLevel();
+        }
+        int key=v.getWidth();
+        if(v instanceof ViewGroup g)
+            for(int i=0;i<g.getChildCount();i++) key=31*key+contentKey(g.getChildAt(i));
+        return key;
     }
 
     private void icons(){
@@ -129,13 +157,27 @@ final class StatusSpacing implements ViewTreeObserver.OnPreDrawListener, View.On
         int total=0;
         for(int i=0;i<group.getChildCount();i++){
             View v=group.getChildAt(i);
-            if(v.getVisibility()!=View.VISIBLE || v.getWidth()==0 || v.getAlpha()<.01f) continue;
+            if(v.getVisibility()!=View.VISIBLE || v.getWidth()==0 || v.getAlpha()<.01f) {
+                cache.remove(v);
+                continue;
+            }
             int state=(int)callMethod(v,"getVisibleState");
             if(state!=0 && state!=1) {
+                cache.remove(v);
                 if(v.getLeft()!=0) v.offsetLeftAndRight(-v.getLeft());
                 continue;
             }
-            if(v.getAlpha()<.99f || Math.abs(v.getScaleX()-1)>.01f) return;
+            if(Math.abs(v.getScaleX()-1)>.01f) {
+                cache.remove(v);
+                return;
+            }
+            if (state==0 && v instanceof ImageView && v.getClass().getName().endsWith("StatusBarIconView")
+                    && getFloatField(v,"mIconAppearAmount")<.999f) {
+                cache.remove(v);
+                // Don't retain the width of a shrinking dot as the final icon width.
+
+                return;
+            }
             Ink m=measure(v,state==1);
             total+=m.right-m.left;
             int pos=row.size();
@@ -145,7 +187,7 @@ final class StatusSpacing implements ViewTreeObserver.OnPreDrawListener, View.On
         int count=row.size();
         if(count==0) return;
         // Include the overflow dot in the same row. The battery starts at the right boundary.
-        int gap=Math.min(Math.round(6.3f*dp),Math.max(0,(group.getWidth()-total)/count));
+        int gap=StatusGeometry.gap(group.getWidth(),total,count,dp);
         int edge=group.getWidth()-gap;
         for(int i=0;i<count;i++){
             View v=row.get(count-1-i);
