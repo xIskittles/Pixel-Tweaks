@@ -628,31 +628,33 @@ public class MainHook implements IXposedHookLoadPackage {
                     try {
                         android.content.Context ctx = tileContext(param.thisObject);
                         if (ctx == null) return;
-                        // INACTIVE also covers enabled Wi-Fi with no access point.
-                        // Only restyle the explicit off resource from this SystemUI snapshot.
+                        // Inactive covers both radio-off and enabled without an access point.
                         if (XposedHelpers.getIntField(st, "state") != 1) return;
-                        int id = ctx.getResources().getIdentifier(
-                                "ic_signal_wifi_off", "drawable", "com.android.systemui");
-                        if (id == 0) return;
                         Object model = XposedHelpers.getObjectField(param.thisObject, "tileState");
                         if (model == null) return;
                         Object glyph = XposedHelpers.getObjectField(model, "icon");
-                        if (glyph == null || !Integer.valueOf(id).equals(
-                                XposedHelpers.getObjectField(glyph, "resId"))) return;
+                        if (glyph == null || !(XposedHelpers.getObjectField(glyph, "resId") instanceof Integer id)
+                                || id == 0) return;
+                        String name = ctx.getResources().getResourceEntryName(id);
+                        boolean idle = "ic_wifi_0".equals(name);
+                        if (!idle && !"ic_signal_wifi_off".equals(name)) return;
+                        if (idle && ctx.getSystemService(android.net.wifi.WifiManager.class).getWifiState()
+                                != android.net.wifi.WifiManager.WIFI_STATE_ENABLED) return;
                         ClassLoader tcl = param.thisObject.getClass().getClassLoader();
                         Object icon;
                         try {
                             Class<?> drIcon = XposedHelpers.findClass(
                                     "com.android.systemui.qs.tileimpl.QSTileImpl$DrawableIcon", tcl);
                             android.graphics.drawable.Drawable base = ctx.getDrawable(id).mutate();
-                            icon = XposedHelpers.newInstance(drIcon, new WifiOffThick(base));
+                            icon = XposedHelpers.newInstance(drIcon, idle
+                                    ? WifiOutline.create(ctx.getResources(), base) : new WifiOffThick(base));
                         } catch (Throwable t) {
                             Class<?> resIcon = XposedHelpers.findClass(
                                     "com.android.systemui.qs.tileimpl.QSTileImpl$ResourceIcon", tcl);
                             icon = XposedHelpers.callStaticMethod(resIcon, "get", id);
                         }
                         XposedHelpers.setObjectField(st, "icon", icon);
-                        XposedBridge.log("LC tile: wifi off icon applied");
+
                     } catch (Throwable t) {
                         XposedBridge.log("LC tile icon ERR " + t);
                     }

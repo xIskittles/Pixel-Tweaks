@@ -11,8 +11,8 @@ android {
         applicationId "dev.pixelmods.tweaks"
         minSdk 31
         targetSdk 35
-        versionCode 58
-        versionName "2.0.38"
+        versionCode 59
+        versionName "2.0.39"
     }
 
     buildTypes {
