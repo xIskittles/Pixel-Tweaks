@@ -1021,6 +1021,7 @@ public class MainHook implements IXposedHookLoadPackage {
             XposedBridge.log("LC shade stack ERR " + t);
         }
 
+        StatusSpacing.install(lp.classLoader);
         TelegramNotice.install(lp.classLoader);
         LockGlass.systemUI(lp.classLoader);
         EmptyTrophy.install(lp.classLoader);
