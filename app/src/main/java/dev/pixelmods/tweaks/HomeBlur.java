@@ -53,7 +53,7 @@ final class HomeBlur {
                 XposedBridge.hookMethod(method,new XC_MethodHook(){
                     protected void beforeHookedMethod(MethodHookParam p){
                         Bitmap image=filtered;
-                        if(image!=null) { p.setResult(image); LockGlass.scheduleCrop(); }
+                        if(image!=null) p.setResult(image);
                     }
                 });
                 bound=true;

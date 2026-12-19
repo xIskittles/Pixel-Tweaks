@@ -418,6 +418,7 @@ final class PixelLockscreen implements ViewTreeObserver.OnPreDrawListener, ViewT
             // Keep the last placed views until the keyguard stops drawing.
             int status = XposedHelpers.getIntField(stack, "mStatusBarState");
             updateLockBlur(status);
+            LockGlass.setWallpaperRadius(Math.max(0,lastRadius));
             if (shown(root) && (clock.visible() || date.visible() || aod.visible() || large.visible())
                     && (SplitShade.keyguardExiting() || status == 0)) {
                 // ConstraintLayout repositions Smartspace at the stock clock
