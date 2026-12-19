@@ -628,19 +628,17 @@ public class MainHook implements IXposedHookLoadPackage {
                     try {
                         android.content.Context ctx = tileContext(param.thisObject);
                         if (ctx == null) return;
-                        int tileState = -1;
-                        try { tileState = XposedHelpers.getIntField(st, "state"); } catch (Throwable ignored) {}
-                        boolean off = tileState == 1;
-                        if (!off) {
-                            android.net.wifi.WifiManager wm =
-                                    (android.net.wifi.WifiManager) ctx.getApplicationContext()
-                                            .getSystemService(android.content.Context.WIFI_SERVICE);
-                            off = !wm.isWifiEnabled();
-                        }
-                        if (!off) return;
+                        // INACTIVE also covers enabled Wi-Fi with no access point.
+                        // Only restyle the explicit off resource from this SystemUI snapshot.
+                        if (XposedHelpers.getIntField(st, "state") != 1) return;
                         int id = ctx.getResources().getIdentifier(
                                 "ic_signal_wifi_off", "drawable", "com.android.systemui");
                         if (id == 0) return;
+                        Object model = XposedHelpers.getObjectField(param.thisObject, "tileState");
+                        if (model == null) return;
+                        Object glyph = XposedHelpers.getObjectField(model, "icon");
+                        if (glyph == null || !Integer.valueOf(id).equals(
+                                XposedHelpers.getObjectField(glyph, "resId"))) return;
                         ClassLoader tcl = param.thisObject.getClass().getClassLoader();
                         Object icon;
                         try {
