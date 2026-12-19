@@ -348,6 +348,49 @@ final class PixelLockscreen implements ViewTreeObserver.OnPreDrawListener, ViewT
                 && v.getWidth() > 0 && v.getHeight() > 0;
     }
 
+    private View blurHost;
+    private android.graphics.drawable.Drawable lockBlur;
+    private int lockLevel=-1, lastRadius=-1;
+
+    private void updateLockBlur(int status) {
+        if (lockLevel==-2) return;
+        try {
+            if (status!=1 || !shown(root) || root.getWidth()>=root.getHeight()) {
+                if (blurHost!=null && blurHost.getBackground()==lockBlur) blurHost.setBackground(null);
+                lockLevel=-1;
+                return;
+            }
+            if (lockLevel<0) {
+                lockLevel=Math.min(100,android.provider.Settings.Secure.getInt(
+                        root.getContext().getContentResolver(),HomeBlur.LOCK,HomeBlur.LIGHT));
+            }
+            if (lockLevel<=0) return;
+            if (blurHost==null) {
+                int id=root.getResources().getIdentifier("scrim_behind","id","com.android.systemui");
+                if(id==0) return;
+                blurHost=root.getRootView().findViewById(id);
+                if (blurHost==null) return;
+            }
+            if (blurHost.getBackground()!=null && blurHost.getBackground()!=lockBlur) return;
+            float doze=clamp(XposedHelpers.getFloatField(XposedHelpers.getObjectField(stack,"mAmbientState"),"mDozeAmount"),0f,1f);
+            int radius=Math.round(lockLevel*root.getWidth()/960f*(1-doze));
+            if(radius==0) {
+                if(lockBlur!=null && blurHost.getBackground()==lockBlur) blurHost.setBackground(null);
+                return;
+            }
+            if(lockBlur==null) lockBlur=(android.graphics.drawable.Drawable)XposedHelpers.callMethod(
+                    XposedHelpers.callMethod(root,"getViewRootImpl"),"createBackgroundBlurDrawable");
+            if(radius!=lastRadius) {
+                XposedHelpers.callMethod(lockBlur,"setBlurRadius",radius);
+                lastRadius=radius;
+            }
+            if(blurHost.getBackground()!=lockBlur) {
+                blurHost.setBackground(lockBlur);
+                android.util.Log.i("PtGlass","Keyguard blur "+lockLevel);
+            }
+        } catch(RuntimeException | LinkageError e) { lockLevel=-2; }
+    }
+
     @Override public boolean onPreDraw() {
         if (failed) return true;
         try {
@@ -367,6 +410,7 @@ final class PixelLockscreen implements ViewTreeObserver.OnPreDrawListener, ViewT
             // The status bar becomes SHADE before the final fingerprint fade.
             // Keep the last placed views until the keyguard stops drawing.
             int status = XposedHelpers.getIntField(stack, "mStatusBarState");
+            updateLockBlur(status);
             if (shown(root) && (clock.visible() || date.visible() || aod.visible() || large.visible())
                     && (SplitShade.keyguardExiting() || status == 0)) {
                 // ConstraintLayout repositions Smartspace at the stock clock
