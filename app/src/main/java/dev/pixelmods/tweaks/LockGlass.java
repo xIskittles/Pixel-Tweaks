@@ -108,7 +108,7 @@ final class LockGlass {
                 int n = 0;
                 for (String name : new String[]{"smartspace","widget"}) {
                     String mode = pref(c, name + "background");
-                    values[n++] = "frosted".equals(mode) ? slider(c,name+"blurtint",55) : -1;
+                    values[n++] = ("frosted".equals(mode) || "liquid".equals(mode)) ? slider(c,name+"blurtint",55) : -1;
                     values[n++] = slider(c,name+"blurradius",10);
                     values[n++] = slider(c,name+"glassoutlinewidth",1);
                     values[n++] = slider(c,name+"glassoutlineopacity",15);
@@ -170,9 +170,14 @@ final class LockGlass {
                         if (!java.util.Arrays.equals(style,next) || !java.util.Arrays.equals(colors,tints)) {
                             colors=tints;
                             style = next;
+                            // Apply changes even if the host remains at the same size.
+                            for(View v:new java.util.ArrayList<>(surfaces.keySet())){
+                                if(v.isAttachedToWindow() && v.getBackground() instanceof Surface s)
+                                    apply(v,s.index,1-s.alpha/255f);
+                            }
                             invalidateSurfaces();
                             for(ViewGroup host:new java.util.ArrayList<>(widgets.keySet()))
-                                if(host.isAttachedToWindow()) host.requestLayout();
+                                if(host.isAttachedToWindow()) { widget(host,widgets.get(host)); host.requestLayout(); }
                             android.util.Log.i("PixelGlass","Style " + java.util.Arrays.toString(next));
                         }
                     }

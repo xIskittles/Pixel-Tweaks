@@ -35,6 +35,62 @@ final class LauncherDock {
         }
     }
 
+    private static final String DRAWER="pixelmods.dock.drawer";
+    // PL draws the frosted background in a sibling of Hotseat. Give that layer
+    // the same soft edge as the icons, leaving its opacity under PL's control.
+    private static void followDrawer(ViewGroup dock) {
+        if(getAdditionalInstanceField(dock,DRAWER)!=null) return;
+        int id=dock.getResources().getIdentifier("apps_view","id",dock.getContext().getPackageName());
+        View drawer=dock.getRootView().findViewById(id);
+        if(drawer==null) return;
+        setAdditionalInstanceField(dock,DRAWER,true);
+        android.view.ViewTreeObserver.OnPreDrawListener listener=new android.view.ViewTreeObserver.OnPreDrawListener(){
+            View layer;
+            int last;
+            final android.graphics.RenderEffect[] effects=new android.graphics.RenderEffect[13];
+            public boolean onPreDraw(){
+                if(layer!=null && layer.getParent()!=dock.getParent()){
+                    if(last!=0) layer.setRenderEffect(null);
+                    layer=null;
+                    last=0;
+                }
+                float progress=drawer.getVisibility()!=View.VISIBLE || drawer.getHeight()==0 ? 0 :
+                        Math.max(0,Math.min(1,(1-drawer.getTranslationY()/drawer.getHeight())*5f));
+                int step=Math.round(12*progress);
+                if(last==step) return true;
+                if(layer==null && dock.getParent() instanceof ViewGroup parent && dock.getBackground()!=null){
+                    for(int i=0;i<parent.getChildCount();i++){
+                        View v=parent.getChildAt(i);
+                        if(v.getClass().getName().equals("ic") &&
+                                v.getClass().getClassLoader()==dock.getBackground().getClass().getClassLoader()){
+                            layer=v;
+                            break;
+                        }
+                    }
+                }
+                if(layer!=null){
+                    if(step>0 && effects[step]==null){
+                        float radius=step*dock.getResources().getDisplayMetrics().density;
+                        effects[step]=android.graphics.RenderEffect.createBlurEffect(radius,radius,
+                                android.graphics.Shader.TileMode.DECAL);
+                    }
+                    layer.setRenderEffect(effects[step]);
+                    last=step;
+                }
+                return true;
+            }
+        };
+        dock.getViewTreeObserver().addOnPreDrawListener(listener);
+        dock.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener(){
+            public void onViewAttachedToWindow(View v){}
+            public void onViewDetachedFromWindow(View v){
+                if(v.getViewTreeObserver().isAlive()) v.getViewTreeObserver().removeOnPreDrawListener(listener);
+                removeAdditionalInstanceField(v,DRAWER);
+                v.removeOnAttachStateChangeListener(this);
+            }
+        });
+    }
+
     static void install(ClassLoader cl) {
         Class<?> smart = findClassIfExists("com.google.android.systemui.smartspace.BcSmartspaceView", cl);
         if (smart != null) XposedBridge.hookAllMethods(smart, "onAttachedToWindow", new XC_MethodHook() {
@@ -77,6 +133,7 @@ final class LauncherDock {
         XposedBridge.hookAllMethods(hotseat, "onLayout", new XC_MethodHook() {
             @Override protected void afterHookedMethod(MethodHookParam param) {
                 ViewGroup dock = (ViewGroup)param.thisObject;
+                followDrawer(dock);
                 View bar = (View)getObjectField(dock, "mQsb");
                 if (bar == null || bar.getWidth() == 0 || bar.getParent() != dock) return;
                 Space anchor = (Space)getAdditionalInstanceField(dock, "ptAnchor");

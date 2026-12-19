@@ -129,22 +129,14 @@ final class HomeBlur {
                                 b.setDrawable(0,layer);
                                 redrawGlass(decor);
                                 b.image=layer;
-                                layer.setAlpha(180);
-                                if (!a.getSystemService(android.app.KeyguardManager.class).isKeyguardLocked())
-                                    fade(layer);
-                            } else if (Intent.ACTION_SCREEN_OFF.equals(i.getAction())) {
-                                if (decor.getBackground() instanceof Backdrop b && b.image!=null)
-                                    b.image.setAlpha(180);
-                            } else if (Intent.ACTION_USER_PRESENT.equals(i.getAction())) {
-                                if (decor.getBackground() instanceof Backdrop b && b.image!=null)
-                                    fade(b.image);
+                                // Launcher already animates its window opacity during unlock.
+                                // Fading the wallpaper again exposes the unfiltered image.
+                                layer.setAlpha(255);
                             } else updateBackground(a,decor);
                         }
                     };
                     IntentFilter filter=new IntentFilter(READY);
                     filter.addAction(Intent.ACTION_WALLPAPER_CHANGED);
-                    filter.addAction(Intent.ACTION_USER_PRESENT);
-                    filter.addAction(Intent.ACTION_SCREEN_OFF);
                     a.registerReceiver(receiver,filter,Context.RECEIVER_EXPORTED);
                     XposedHelpers.setAdditionalInstanceField(a,KEY,receiver);
                 }
@@ -160,10 +152,6 @@ final class HomeBlur {
         });
         XposedBridge.hookAllMethods(launcher, "onCreate", update);
         XposedBridge.hookAllMethods(launcher, "onResume", update);
-    }
-
-    private static void fade(Drawable d) {
-        android.animation.ObjectAnimator.ofInt(d,"alpha",d.getAlpha(),255).setDuration(280).start();
     }
 
     // Previously recorded display lists still contain the cutouts into the sharp wallpaper.

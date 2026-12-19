@@ -356,7 +356,11 @@ final class PixelLockscreen implements ViewTreeObserver.OnPreDrawListener, ViewT
     private void updateLockBlur(int status) {
         if (lockLevel==-2) return;
         try {
-            if (status!=1 || SplitShade.keyguardExiting() || !shown(root) || root.getWidth()>=root.getHeight()) {
+            // The status changes before the lockscreen has actually faded out.
+            // Keep the full-window blur through that overlap, never the card regions.
+            if (lastRadius>0 && status!=2 && shown(root) && SplitShade.keyguardExiting()
+                    && root.getWidth()<root.getHeight()) return;
+            if (status!=1 || !shown(root) || root.getWidth()>=root.getHeight()) {
                 if(lockBlur!=null && lastRadius!=0) { XposedHelpers.callMethod(lockBlur,"setBlurRadius",0); lastRadius=0; }
                 if (blurHost!=null && blurHost.getBackground()==lockBlur) blurHost.setBackground(null);
                 lockLevel=-1;
