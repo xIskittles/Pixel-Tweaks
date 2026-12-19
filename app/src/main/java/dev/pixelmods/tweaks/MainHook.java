@@ -76,6 +76,10 @@ public class MainHook implements IXposedHookLoadPackage {
 
     @Override
     public void handleLoadPackage(XC_LoadPackage.LoadPackageParam lpparam) {
+        if ("com.google.android.apps.wallpaper".equals(lpparam.packageName)) {
+            HomeBlur.picker(lpparam.classLoader);
+            return;
+        }
         if ("com.android.phone".equals(lpparam.packageName)) {
             try {
                 initCarrierWfcFix(lpparam);
@@ -1053,6 +1057,7 @@ public class MainHook implements IXposedHookLoadPackage {
     // ======== Pixel Launcher: dock search width (only this, nothing else) ========
     private static void initLauncherQsb(XC_LoadPackage.LoadPackageParam lp) {
         LockGlass.launcher(lp.classLoader);
+        HomeBlur.launcher(lp.classLoader);
         LauncherDock.install(lp.classLoader);
         TelegramNotice.installRecents(lp.classLoader);
         HomeWidgets.install(lp.classLoader);

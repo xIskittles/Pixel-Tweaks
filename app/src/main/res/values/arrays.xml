@@ -3,5 +3,6 @@
     <string-array name="xposedscope">
         <item>com.android.systemui</item>
         <item>com.google.android.apps.nexuslauncher</item>
+        <item>com.google.android.apps.wallpaper</item>
     </string-array>
 </resources>
