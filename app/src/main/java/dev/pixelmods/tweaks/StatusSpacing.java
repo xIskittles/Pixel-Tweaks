@@ -12,7 +12,7 @@ final class StatusSpacing implements ViewTreeObserver.OnPreDrawListener, View.On
     private static final String PHONE="com.android.systemui.statusbar.phone.";
     private static final String TRACE="PixelSpacing";
     private final ViewGroup group;
-    private final int kind;
+    private final boolean carrierGroup;
     private final WeakHashMap<View,Ink> cache=new WeakHashMap<>();
     private final ArrayList<View> row=new ArrayList<>();
     private final float dp;
@@ -43,33 +43,30 @@ final class StatusSpacing implements ViewTreeObserver.OnPreDrawListener, View.On
     }
 
     static void install(ClassLoader cl) {
-        String[] classes={PHONE+"StatusIconContainer",PHONE+"NotificationIconContainer",
+        String[] classes={PHONE+"StatusIconContainer",
                 "com.android.systemui.shade.carrier.ShadeCarrierGroup"};
         for(int i=0;i<classes.length;i++){
-            int kind=i;
+            boolean carriers=i==1;
             Class<?> type=findClassIfExists(classes[i],cl);
             if(type==null) continue;
             XposedBridge.hookAllConstructors(type,new XC_MethodHook(){
                 @Override protected void afterHookedMethod(MethodHookParam p){
                     ViewGroup g=(ViewGroup)p.thisObject;
                     if(getAdditionalInstanceField(g,TRACE)==null)
-                        setAdditionalInstanceField(g,TRACE,new StatusSpacing(g,kind));
+                        setAdditionalInstanceField(g,TRACE,new StatusSpacing(g,carriers));
                 }
             });
         }
     }
 
-    private StatusSpacing(ViewGroup v,int type){
+    private StatusSpacing(ViewGroup v,boolean carriers){
         group=v;
-        kind=type;
+        carrierGroup=carriers;
         dp=v.getResources().getDisplayMetrics().density;
         v.addOnAttachStateChangeListener(this);
     }
 
     @Override public void onViewAttachedToWindow(View v){
-        if(kind==1){
-            if(v.getId()!=id("notificationIcons")) return;
-        }
         v.getViewTreeObserver().addOnPreDrawListener(this);
     }
     @Override public void onViewDetachedFromWindow(View v){
@@ -82,7 +79,7 @@ final class StatusSpacing implements ViewTreeObserver.OnPreDrawListener, View.On
     @Override public boolean onPreDraw(){
         if(failed || !group.isShown() || group.getWidth()==0 || group.getAlpha()==0) return true;
         try {
-            if(kind==2) carriers();
+            if(carrierGroup) carriers();
             else icons();
         } catch(Throwable t) {
             failed=true;
@@ -147,17 +144,16 @@ final class StatusSpacing implements ViewTreeObserver.OnPreDrawListener, View.On
         }
         int count=row.size();
         if(count==0) return;
-        boolean left=kind==1;
         // Include the overflow dot in the same row. The battery starts at the right boundary.
         int gap=Math.min(Math.round(6.3f*dp),Math.max(0,(group.getWidth()-total)/count));
-        int edge=left?Math.max(0,Math.min(Math.round(4*dp),group.getWidth()-total-gap*(count-1))):group.getWidth()-gap;
+        int edge=group.getWidth()-gap;
         for(int i=0;i<count;i++){
-            View v=row.get(left?i:count-1-i);
+            View v=row.get(count-1-i);
             Ink m=cache.get(v);
-            int target=edge-(left?m.left:m.right);
+            int target=edge-m.right;
             int delta=target-Math.round(v.getX());
             if(delta!=0) v.offsetLeftAndRight(delta);
-            edge+=(left?1:-1)*(m.right-m.left+gap);
+            edge-=m.right-m.left+gap;
         }
     }
 
