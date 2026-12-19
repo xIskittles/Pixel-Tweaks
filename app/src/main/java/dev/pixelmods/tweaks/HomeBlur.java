@@ -282,92 +282,257 @@ final class HomeBlur {
     }
 
     private static void edit(Activity a,boolean lock) {
-        int standard=lock?LIGHT:85;
-        android.app.Dialog dialog=new android.app.Dialog(a);
-        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
-        int pad=dp(a,24);
-        int accent=color(a,"primary");
-        int surface=color(a,"surface_container_high");
-        LinearLayout box = new LinearLayout(a);
-        box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(pad,pad/2,pad,pad);
-        box.setBackgroundResource(res(a,"drawable","floating_sheet_background"));
-        View handle=new View(a);
-        handle.setBackground(shape(accent,pad));
-        handle.setAlpha(.5f);
-        LinearLayout.LayoutParams hp=new LinearLayout.LayoutParams(dp(a,36),dp(a,4));
-        hp.gravity=Gravity.CENTER_HORIZONTAL;
-        hp.bottomMargin=pad;
-        box.addView(handle,hp);
-        box.addView(text(a,"Размытие обоев",26));
-        TextView hint=text(a,lock?"Экран блокировки":"Главный экран",15);
-        hint.setPadding(0,pad/4,0,pad);
-        hint.setAlpha(.75f);
-        box.addView(hint);
-        Switch toggle=new Switch(a);
-        toggle.setText("Размывать фон");
-        toggle.setTextSize(18);
-        toggle.setPadding(pad,0,pad,0);
-        toggle.setBackgroundResource(res(a,"drawable","floating_sheet_content_background"));
-        int current=level(a,lock);
-        toggle.setChecked(current>0);
-        box.addView(toggle,-1,dp(a,72));
-        TextView label=text(a,"",16);
-        label.setPadding(0,pad,0,0);
-        box.addView(label);
-        SeekBar slider=new SeekBar(a);
-        slider.setMin(1);
-        slider.setMax(100);
-        slider.setProgress(current==0 ? standard : current);
-        slider.setContentDescription("Сила размытия");
-        slider.setProgressTintList(android.content.res.ColorStateList.valueOf(accent));
-        slider.setThumbTintList(android.content.res.ColorStateList.valueOf(accent));
-        box.addView(slider,-1,dp(a,64));
-        Runnable refresh=()->{
-            slider.setEnabled(toggle.isChecked());
-            slider.setAlpha(toggle.isChecked()?1f:.38f);
-            label.setText("Сила размытия  ·  "+slider.getProgress()+" %");
-        };
-        toggle.setOnCheckedChangeListener((b,on)->refresh.run());
-        slider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-            public void onProgressChanged(SeekBar s,int v,boolean user) { refresh.run(); }
-            public void onStartTrackingTouch(SeekBar s) {}
-            public void onStopTrackingTouch(SeekBar s) {}
-        });
-        refresh.run();
-        LinearLayout actions=new LinearLayout(a);
-        Button reset=new Button(a);
-        reset.setAllCaps(false);
-        reset.setText("Стандартное");
-        reset.setTextColor(accent);
-        reset.setBackground(shape(surface,pad));
-        reset.setOnClickListener(v->{ toggle.setChecked(true); slider.setProgress(standard); });
-        actions.addView(reset,new LinearLayout.LayoutParams(0,2*pad,1));
-        actions.addView(new View(a),pad/2,1);
-        Button save=new Button(a);
-        save.setAllCaps(false);
-        save.setText("Применить");
-        save.setTextColor(color(a,"on_primary"));
-        save.setBackground(shape(accent,pad));
-        save.setOnClickListener(v->{
+        try {
+            new Editor(a,lock).open();
+        } catch(RuntimeException | LinkageError e) {
+            android.util.Log.w("WallpaperEditor","Unsupported picker",e);
+            Toast.makeText(a,"Не удалось открыть предпросмотр",Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private static final class Editor extends LinearLayout {
+        final Activity a;
+        final boolean lock;
+        final int initial,standard,accent,base;
+        final ViewGroup host;
+        final View preview,other,space,slider;
+        float otherX;
+        final SurfaceView workspace;
+        final TextView apply,percent;
+        final CompoundButton toggle;
+        final java.util.ArrayList<ViewGroup> clips=new java.util.ArrayList<>();
+        final RectF rect=new RectF();
+        final Paint mask=new Paint(Paint.ANTI_ALIAS_FLAG);
+        final android.window.OnBackInvokedCallback back=this::close;
+        float oldX,oldY,oldScaleX,oldScaleY;
+        int last=-1,previousAccessibility;
+        boolean moved;
+        final ViewTreeObserver.OnPreDrawListener draw=()->{render();return true;};
+
+        Editor(Activity activity,boolean keyguard) {
+            super(activity);
+            a=activity;
+            lock=keyguard;
+            initial=level(a,lock);
+            standard=lock?LIGHT:85;
+            accent=color(a,"primary");
+            base=color(a,"surface_container");
+            host=a.findViewById(android.R.id.content);
+            preview=host.findViewById(id(lock?"lock_preview":"home_preview"));
+            other=host.findViewById(id(lock?"home_preview":"lock_preview"));
+            workspace=preview.findViewById(id("workspace_surface"));
+            int pad=d(16);
+            setOrientation(VERTICAL);
+            setClickable(true);
+            setFocusableInTouchMode(true);
+            setPadding(pad,0,pad,0);
+            setWillNotDraw(false);
+            mask.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.CLEAR));
+            LinearLayout header=line();
+            ImageButton cancel=new ImageButton(a);
+            cancel.setImageResource(res(a,"drawable","ic_close_24dp"));
+            cancel.setColorFilter(color(a,"on_surface"));
+            cancel.setBackground(shape(color(a,"surface_container_high"),d(24)));
+            cancel.setContentDescription("Закрыть");
+            cancel.setOnClickListener(v->close());
+            header.addView(cancel,d(40),d(40));
+            TextView title=text(a,"Размытие",22);
+            title.setPadding(pad,0,0,0);
+            header.addView(title,new LayoutParams(0,-2,1));
+            apply=action("Применить");
+            apply.setOnClickListener(v->save());
+            header.addView(apply,d(110),d(48));
+            addView(header,-1,d(72));
+            space=new View(a);
+            addView(space,new LayoutParams(-1,0,1));
+
+            LinearLayout panel=new LinearLayout(a);
+            panel.setOrientation(VERTICAL);
+            panel.setBackgroundResource(res(a,"drawable","floating_sheet_content_background"));
+            panel.setPadding(d(20),pad,d(20),d(12));
+            LinearLayout info=line();
+            info.addView(text(a,"Сила размытия",16),new LayoutParams(0,-2,1));
+            percent=text(a,"",16);
+            percent.setTextColor(accent);
+            info.addView(percent);
+            panel.addView(info,-1,d(36));
+            slider=part("floating_sheet_clock_color_content","clock_color_slider");
+            slider.setVisibility(VISIBLE);
+            slider.setContentDescription("Сила размытия");
+            slider.setPadding(0,0,0,0);
+            XposedHelpers.setFloatField(slider,"valueFrom",1f);
+            XposedHelpers.setFloatField(slider,"valueTo",100f);
+            XposedHelpers.setFloatField(slider,"stepSize",0f);
+            XposedHelpers.setIntField(slider,"labelBehavior",2);
+            setValue(initial==0?standard:initial);
+            panel.addView(slider,-1,d(56));
+            toggle=(CompoundButton)part("floating_sheet_colors","dark_mode_toggle");
+            toggle.setId(View.generateViewId());
+            toggle.setText("Размытие обоев");
+            toggle.setChecked(initial>0);
+            toggle.setOnCheckedChangeListener((v,on)->invalidate());
+            panel.addView(toggle,-1,d(60));
+            addView(panel,-1,-2);
+            LinearLayout footer=line();
+            footer.setGravity(Gravity.CENTER);
+            TextView reset=action("По умолчанию");
+            reset.setBackground(shape(color(a,"secondary_container"),d(26)));
+            reset.setTextColor(color(a,"on_secondary_container"));
+            reset.setOnClickListener(v->{setValue(standard);toggle.setChecked(true);invalidate();});
+            footer.addView(reset,d(176),d(52));
+            addView(footer,-1,d(78));
+        }
+
+        int d(int n){return dp(a,n);}
+        int id(String name){return res(a,"id",name);}
+        LinearLayout line(){
+            LinearLayout l=new LinearLayout(a);
+            l.setGravity(Gravity.CENTER_VERTICAL);
+            return l;
+        }
+        TextView action(String label){
+            TextView t=text(a,label,15);
+            t.setGravity(Gravity.CENTER);
+            t.setClickable(true);
+            t.setFocusable(true);
+            t.setAccessibilityDelegate(new View.AccessibilityDelegate(){
+                @Override public void onInitializeAccessibilityNodeInfo(View v,android.view.accessibility.AccessibilityNodeInfo info){
+                    super.onInitializeAccessibilityNodeInfo(v,info);
+                    info.setClassName(Button.class.getName());
+                }
+            });
+            return t;
+        }
+        View part(String layout,String name){
+            View root=a.getLayoutInflater().inflate(res(a,"layout",layout),this,false);
+            View part=root.findViewById(id(name));
+            ((ViewGroup)part.getParent()).removeView(part);
+            part.setId(View.generateViewId());
+            return part;
+        }
+        void setValue(int n) {
+            java.util.ArrayList<Float> values=new java.util.ArrayList<>();
+            values.add((float)n);
+            XposedHelpers.callMethod(slider,"setValuesInternal",values);
+        }
+        int value(){
+            if(!toggle.isChecked()) return 0;
+            return Math.round((Float)((java.util.List<?>)XposedHelpers.callMethod(slider,"getValues")).get(0));
+        }
+
+        void open(){
+            if(workspace==null || preview.getWidth()==0) throw new IllegalStateException();
+            WindowInsets insets=host.getRootWindowInsets();
+            Insets bars=insets.getInsets(WindowInsets.Type.systemBars()|WindowInsets.Type.displayCutout());
+            setPadding(d(16),bars.top,d(16),bars.bottom);
+            previousAccessibility=host.getChildAt(0).getImportantForAccessibility();
+            host.getChildAt(0).setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+            host.addView(this,new FrameLayout.LayoutParams(-1,-1));
+            requestFocus();
+            getViewTreeObserver().addOnPreDrawListener(draw);
+            a.getOnBackInvokedDispatcher().registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_OVERLAY,back);
+        }
+        void render(){
+            if(!isAttachedToWindow() || space.getHeight()==0) return;
+            if(!moved) {
+                moved=true;
+                if(other!=null){
+                    otherX=other.getTranslationX();
+                    other.setTranslationX(getWidth()*3f);
+                }
+                oldX=preview.getTranslationX(); oldY=preview.getTranslationY();
+                oldScaleX=preview.getScaleX(); oldScaleY=preview.getScaleY();
+                for(ViewParent p=preview.getParent();p instanceof ViewGroup g && g!=host;p=g.getParent()){
+                    if(g.getClipChildren()){clips.add(g);g.setClipChildren(false);}
+                }
+                float scale=Math.min((space.getHeight()-d(24))/(float)preview.getHeight(),
+                        space.getWidth()/(float)preview.getWidth());
+                preview.setScaleX(scale);preview.setScaleY(scale);
+                int[] pos=new int[2],origin=new int[2];
+                preview.getLocationInWindow(pos);getLocationInWindow(origin);
+                float w=preview.getWidth()*scale,h=preview.getHeight()*scale;
+                float x=(getWidth()-w)/2f,y=space.getTop()+(space.getHeight()-h)/2f;
+                rect.set(x,y,x+w,y+h);
+                preview.setTranslationX(oldX+x+origin[0]-pos[0]);
+                preview.setTranslationY(oldY+y+origin[1]-pos[1]);
+                invalidate();
+            }
+            int n=value();
+            if(last==n) return;
+            last=n;
+            slider.setEnabled(n!=0);
+            slider.setAlpha(n==0?.38f:1f);
+            percent.setText(n==0?"Выкл.":n+" %");
+            boolean changed=n!=initial;
+            apply.setEnabled(changed);
+            apply.setBackground(shape(changed?accent:color(a,"surface_container_high"),d(28)));
+            apply.setTextColor(changed?color(a,"on_primary"):color(a,"on_surface_variant"));
+            apply.setAlpha(changed?1f:.55f);
+            blur(n);
+        }
+
+        void blur(int n) {
+            try(SurfaceControl.Transaction t=new SurfaceControl.Transaction()){
+                SurfaceControl sc=workspace.getSurfaceControl();
+                if(sc==null || !sc.isValid()) return;
+                int radius=Math.round(rect.width()*n/(lock?960f:610f));
+                XposedHelpers.callMethod(t,"setBackgroundBlurRadius",sc,radius);
+                t.apply();
+            } catch(RuntimeException e) {android.util.Log.w("WallpaperEditor","Preview blur",e);}
+        }
+
+        @Override protected void onDraw(Canvas c) {
+            Path hole=new Path();
+            hole.addRoundRect(rect,d(10),d(10),Path.Direction.CW);
+            c.drawColor(base);
+            c.drawPath(hole,mask);
+            if (lock) {
+                View clock=preview.findViewById(id("clock_host_view"));
+                if (clock!=null) {
+                    c.save();
+                    c.clipPath(hole);
+                    c.translate(rect.left,rect.top);
+                    c.scale(preview.getScaleX(),preview.getScaleY());
+                    c.translate(clock.getLeft(),clock.getTop());
+                    c.concat(clock.getMatrix());
+                    clock.draw(c);
+                    c.restore();
+                }
+            }
+        }
+
+        void save(){
             try {
-                if(Settings.Secure.putInt(a.getContentResolver(),lock?LOCK:KEY,toggle.isChecked()?slider.getProgress():0)) {
-                    updateLabels(a,a.getWindow().getDecorView());
-                    dialog.dismiss();
+                if(Settings.Secure.putInt(a.getContentResolver(),lock?LOCK:KEY,value())){
+                    close();
+                    updateLabels(a,host);
                     return;
                 }
             } catch(SecurityException ignored) {}
             Toast.makeText(a,"Не удалось сохранить настройку",Toast.LENGTH_SHORT).show();
-        });
-        actions.addView(save,new LinearLayout.LayoutParams(0,2*pad,1));
-        box.addView(actions);
-        dialog.setContentView(box);
-        Window w=dialog.getWindow();
-        w.setGravity(Gravity.BOTTOM);
-        w.setBackgroundDrawableResource(android.R.color.transparent);
-        dialog.setCanceledOnTouchOutside(true);
-        dialog.show();
-        w.setLayout(a.getWindow().getDecorView().getWidth()-dp(a,32),-2);
+        }
+        @Override public boolean dispatchKeyEvent(KeyEvent event) {
+            if (event.getKeyCode()!=KeyEvent.KEYCODE_BACK) return super.dispatchKeyEvent(event);
+            if (event.getAction()==KeyEvent.ACTION_UP && !event.isCanceled()) close();
+            return true;
+        }
+
+        void close(){
+            if(getParent()==host) host.removeView(this);
+        }
+        @Override protected void onDetachedFromWindow(){
+            getViewTreeObserver().removeOnPreDrawListener(draw);
+            a.getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(back);
+            if(moved) {
+                if(other!=null) other.setTranslationX(otherX);
+                blur(0);
+                preview.setScaleX(oldScaleX);preview.setScaleY(oldScaleY);
+                preview.setTranslationX(oldX);preview.setTranslationY(oldY);
+                for(ViewGroup g:clips) g.setClipChildren(true);
+            }
+            if(host.getChildCount()>0) host.getChildAt(0).setImportantForAccessibility(previousAccessibility);
+            super.onDetachedFromWindow();
+        }
     }
 
     private static final class Dots extends Drawable {
