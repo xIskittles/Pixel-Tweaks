@@ -125,45 +125,7 @@ final class HomeBlur {
         } catch(RuntimeException | LinkageError ignored) {}
     }
 
-    // The launcher stretches a recorded Workspace, including the sampled glass,
-    // while the wallpaper lives outside it. Run the stock edge physics on a
-    // detached node so release, reverse drags and PL's wrap gesture still work.
-    private static void anchorEdges(ClassLoader cl) {
-        Class<?> pages=XposedHelpers.findClassIfExists("com.android.launcher3.PagedView",cl);
-        Class<?> workspace=XposedHelpers.findClassIfExists("com.android.launcher3.Workspace",cl);
-        if(pages==null || workspace==null) return;
-        try {
-            java.lang.reflect.Field left=XposedHelpers.findField(pages,"mEdgeGlowLeft");
-            java.lang.reflect.Field right=XposedHelpers.findField(pages,"mEdgeGlowRight");
-            XposedHelpers.findAndHookMethod(pages,"drawEdgeEffect",Canvas.class,new XC_MethodHook(){
-                private RenderNode node;
-                private Canvas recording;
-
-                protected void beforeHookedMethod(MethodHookParam p) throws IllegalAccessException {
-                    if(!bound || filtered==null || recording!=null || !workspace.isInstance(p.thisObject)) return;
-                    View view=(View)p.thisObject;
-                    if(view.getRootView()!=wallpaperRoot.get() || view.getWidth()<=0 || view.getHeight()<=0) return;
-                    if(!(left.get(view) instanceof EdgeEffect a) || !(right.get(view) instanceof EdgeEffect b)) return;
-                    if(a.isFinished() && b.isFinished()) return;
-                    if(!a.isFinished() && a.getClass().getName().endsWith(".OverlayEdgeEffect")) return;
-                    if(node==null) node=new RenderNode("Workspace edge");
-                    recording=node.beginRecording(view.getWidth(),view.getHeight());
-                    p.args[0]=recording;
-                }
-
-                protected void afterHookedMethod(MethodHookParam p) {
-                    if(recording!=null && p.args[0]==recording){
-                        recording=null;
-                        node.endRecording();
-                        node.discardDisplayList();
-                    }
-                }
-            });
-        } catch(RuntimeException | LinkageError ignored) {}
-    }
-
     static void launcher(ClassLoader cl) {
-        anchorEdges(cl);
         XposedBridge.hookAllMethods(android.os.Process.class,"killProcess",new XC_MethodHook(){
             protected void beforeHookedMethod(MethodHookParam p){
                 // PixelXpert treats a temporarily unbound recentTasks proxy as fatal.
