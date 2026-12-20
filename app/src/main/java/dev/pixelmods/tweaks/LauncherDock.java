@@ -44,6 +44,8 @@ final class LauncherDock {
         View drawer=dock.getRootView().findViewById(id);
         if(drawer==null) return;
         setAdditionalInstanceField(dock,DRAWER,true);
+        android.os.PowerManager power=dock.getContext().getSystemService(android.os.PowerManager.class);
+        android.view.WindowManager windows=dock.getContext().getSystemService(android.view.WindowManager.class);
         android.view.ViewTreeObserver.OnPreDrawListener listener=new android.view.ViewTreeObserver.OnPreDrawListener(){
             View layer;
             int last;
@@ -56,7 +58,10 @@ final class LauncherDock {
                 }
                 float progress=drawer.getVisibility()!=View.VISIBLE || drawer.getHeight()==0 ? 0 :
                         Math.max(0,Math.min(1,(1-drawer.getTranslationY()/drawer.getHeight())*5f));
-                int step=Math.round(12*progress);
+                int step=0;
+                if(progress>0 && power!=null && !power.isPowerSaveMode()
+                        && windows!=null && windows.isCrossWindowBlurEnabled())
+                    step=Math.round(12*progress);
                 if(last==step) return true;
                 if(layer==null && dock.getParent() instanceof ViewGroup parent && dock.getBackground()!=null){
                     for(int i=0;i<parent.getChildCount();i++){

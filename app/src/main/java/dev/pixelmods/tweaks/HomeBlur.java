@@ -41,19 +41,82 @@ final class HomeBlur {
     // Feed the installed PL Enhanced glass renderer the same image as the launcher.
     private static volatile Bitmap filtered;
     private static boolean bound;
+    private static java.lang.ref.WeakReference<View> wallpaperRoot=new java.lang.ref.WeakReference<>(null);
+    private static final android.util.LruCache<Long,Bitmap> panels=new android.util.LruCache<>(12);
+    private static final java.util.Set<Long> pending=new java.util.HashSet<>();
+    private static final java.util.concurrent.Executor worker=java.util.concurrent.Executors.newSingleThreadExecutor();
+
+    // PL supplies a radius in screen pixels. Apply it to the already softened
+    // wallpaper, with independent X/Y sampling for the decor's fill transform.
+    private static Bitmap panel(Bitmap base,float radius,int width,int height) {
+        View root=wallpaperRoot.get();
+        if(root==null || width<=0 || height<=0 || radius<=0 ||
+                android.os.Looper.myLooper()!=android.os.Looper.getMainLooper()) return base;
+        int px=Math.min(180,Math.round(radius));
+        long key=((long)width<<32)|((long)height<<12)|px;
+        Bitmap cached=panels.get(key);
+        if(cached!=null) return cached;
+        if(pending.size()<12 && pending.add(key)){
+            worker.execute(()->{
+                Bitmap result=null;
+                try {
+                    if(filtered==base){
+                        int w=base.getWidth(),h=base.getHeight();
+                        int[] pixels=new int[w*h],temp=new int[w*h];
+                        base.getPixels(pixels,0,w,0,0,w,h);
+                        WallpaperSoftener.pass(pixels,temp,w,h,kernel((float)px*w/width));
+                        WallpaperSoftener.pass(temp,pixels,h,w,kernel((float)px*h/height));
+                        result=Bitmap.createBitmap(pixels,w,h,Bitmap.Config.ARGB_8888);
+                    }
+                } catch(RuntimeException ignored) {}
+                Bitmap ready=result;
+                root.post(()->{
+                    pending.remove(key);
+                    if(ready!=null && filtered==base && root==wallpaperRoot.get()){
+                        panels.put(key,ready);
+                        redrawGlass(root);
+                    }
+                });
+            });
+        }
+        return base;
+    }
+
+    private static float[] kernel(float sigma){
+        sigma=Math.min(32,Math.max(.1f,sigma));
+        int r=(int)Math.ceil(3*sigma);
+        float[] weights=new float[2*r+1];
+        float total=0;
+        for(int i=-r;i<=r;i++) total+=weights[i+r]=(float)Math.exp(-i*i/(2*sigma*sigma));
+        for(int i=0;i<weights.length;i++) weights[i]/=total;
+        return weights;
+    }
     private static void bindGlass(Drawable background) {
         if(bound || background==null || !background.getClass().getName().equals("sb")) return;
         try {
             Class<?> type=XposedHelpers.findClassIfExists("n51",background.getClass().getClassLoader());
             if(type==null) return;
             LockGlass.watchPaint(type.getClassLoader());
+            // BitmapDrawable fills the entire decor. PL normally crops and zooms
+            // a raw wallpaper here, which would transform our processed image twice.
+            XposedBridge.hookAllMethods(type,"D",new XC_MethodHook(){
+                protected void afterHookedMethod(MethodHookParam p){
+                    Bitmap image=filtered;
+                    if(image==null || p.args.length!=5 || !(p.args[4] instanceof RectF dst)
+                            || !(p.args[0] instanceof Integer w) || !(p.args[1] instanceof Integer h)
+                            || w!=image.getWidth() || h!=image.getHeight()
+                            || !(p.args[2] instanceof Integer width) || !(p.args[3] instanceof Integer height)
+                            || width<=0 || height<=0) return;
+                    dst.set(0,0,width,height);
+                }
+            });
             for(java.lang.reflect.Method method:type.getDeclaredMethods()){
                 if(!method.getName().equals("p") || method.getReturnType()!=Bitmap.class ||
                     !java.util.Arrays.equals(method.getParameterTypes(),new Class<?>[]{float.class,int.class,int.class})) continue;
                 XposedBridge.hookMethod(method,new XC_MethodHook(){
                     protected void beforeHookedMethod(MethodHookParam p){
                         Bitmap image=filtered;
-                        if(image!=null) p.setResult(image);
+                        if(image!=null) p.setResult(panel(image,(float)p.args[0],(int)p.args[1],(int)p.args[2]));
                     }
                 });
                 bound=true;
@@ -122,6 +185,8 @@ final class HomeBlur {
                                 BitmapDrawable layer=new BitmapDrawable(a.getResources(),image);
                                 layer.setFilterBitmap(true);
                                 softened=true;
+                                panels.evictAll();
+                                wallpaperRoot=new java.lang.ref.WeakReference<>(decor);
                                 filtered=image;
                                 // The temporary fullscreen blur must leave the compositor too.
                                 suspendBlur(b.getDrawable(0));
@@ -167,6 +232,7 @@ final class HomeBlur {
         int value = strength(a);
         Drawable old = decor.getBackground();
         if (value == 0) {
+            panels.evictAll();
             filtered=null;
             softened=false;
             restoreBlur();
@@ -180,6 +246,7 @@ final class HomeBlur {
             int id=WallpaperManager.getInstance(a).getWallpaperId(WallpaperManager.FLAG_SYSTEM);
             if (old instanceof Backdrop b && b.strength == value && b.id==id) return;
 
+            panels.evictAll();
             filtered=null;
             softened=true;
             redrawGlass(decor);
