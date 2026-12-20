@@ -96,6 +96,19 @@ final class HomeBlur {
         try {
             Class<?> type=XposedHelpers.findClassIfExists("n51",background.getClass().getClassLoader());
             if(type==null) return;
+            XposedBridge.hookAllMethods(type,"l",new XC_MethodHook(){
+                protected void beforeHookedMethod(MethodHookParam p){
+                    if(p.args.length==0 || !(p.args[0] instanceof View v) || filtered==null || workspaceType==null) return;
+                    if(!surfaces.containsKey(v)){
+                        View ancestor=v;
+                        while(ancestor.getParent() instanceof View parent && !workspaceType.isInstance(ancestor))
+                            ancestor=parent;
+                        surfaces.put(v,workspaceType.isInstance(ancestor));
+                    }
+                    drawing=Boolean.TRUE.equals(surfaces.get(v)) ? v : null;
+                }
+                protected void afterHookedMethod(MethodHookParam p){ drawing=null; }
+            });
             LockGlass.watchPaint(type.getClassLoader());
             // BitmapDrawable fills the entire decor. PL normally crops and zooms
             // a raw wallpaper here, which would transform our processed image twice.
@@ -108,6 +121,7 @@ final class HomeBlur {
                             || !(p.args[2] instanceof Integer width) || !(p.args[3] instanceof Integer height)
                             || width<=0 || height<=0) return;
                     dst.set(0,0,width,height);
+                    if(drawing!=null && stretch!=0) compensate(dst,drawing);
                 }
             });
             for(java.lang.reflect.Method method:type.getDeclaredMethods()){
@@ -125,7 +139,75 @@ final class HomeBlur {
         } catch(RuntimeException | LinkageError ignored) {}
     }
 
+    private static Class<?> workspaceType;
+    private static final java.util.WeakHashMap<View,Boolean> surfaces=new java.util.WeakHashMap<>();
+    private static View drawing;
+    private static final int[] location=new int[2];
+    private static float stretch;
+
+    // Approximate the inverse of the RenderNode edge warp at each panel's
+    // midpoint. Only change wallpaper sampling, never the card or its contents.
+    private static void compensate(RectF dst,View view) {
+        view.getLocationInWindow(location);
+        float w=dst.width();
+        float center=(location[0]+view.getWidth()*.5f)/w;
+        float c=Math.max(0,Math.min(1,stretch>0 ? center : 1-center));
+        // Fit the local linear approximation to measured Pixel 7 Pro drags.
+        float amount=.89f*Math.abs(stretch);
+        float slope=2*(1-c)*amount;
+        float offset=amount*c*c;
+        float start=stretch>0 ? -offset : offset+slope;
+        dst.left=start*w;
+        dst.right=(start+1-slope)*w;
+    }
+
+    private static float edgeDistance(EdgeEffect edge) {
+        // The Discover overlay can consume a pull without stretching Workspace.
+        if(edge.isFinished() || edge.getClass().getName().endsWith(".OverlayEdgeEffect")) return 0;
+        return edge.getDistance();
+    }
+
+    private static void anchorEdges(ClassLoader cl) {
+        Class<?> pages=XposedHelpers.findClassIfExists("com.android.launcher3.PagedView",cl);
+        Class<?> workspace=XposedHelpers.findClassIfExists("com.android.launcher3.Workspace",cl);
+        if(pages==null || workspace==null) return;
+        try {
+            workspaceType=workspace;
+            java.lang.reflect.Field left=XposedHelpers.findField(pages,"mEdgeGlowLeft");
+            java.lang.reflect.Field right=XposedHelpers.findField(pages,"mEdgeGlowRight");
+            XposedHelpers.findAndHookMethod(pages,"drawEdgeEffect",Canvas.class,new XC_MethodHook(){
+                protected void afterHookedMethod(MethodHookParam p) throws IllegalAccessException {
+                    if(!bound || filtered==null || !workspace.isInstance(p.thisObject)) return;
+                    View view=(View)p.thisObject;
+                    if(view.getRootView()!=wallpaperRoot.get() || view.getWidth()<=0) return;
+                    if(!(left.get(view) instanceof EdgeEffect a) || !(right.get(view) instanceof EdgeEffect b)) return;
+                    if(stretch==0 && a.isFinished() && b.isFinished()) return;
+                    float distance=edgeDistance(a)-edgeDistance(b);
+                    // Android EdgeEffect combines a linear and an exponential response.
+                    float d=Math.min(1,Math.abs(distance));
+                    float next=Math.copySign(.016f*(d+1-(float)Math.exp(-8.237217f*d)),distance);
+                    if(next==stretch) return;
+                    stretch=next;
+                    for(var entry:surfaces.entrySet()){
+                        View panel=entry.getKey();
+                        if(panel!=null && entry.getValue() && panel.isShown()){
+                            // Always flush the final frame, even when a wrap moved this page away.
+                            if(next!=0){
+                                panel.getLocationInWindow(location);
+                                if(location[0]>=view.getWidth() || location[0]+panel.getWidth()<=0) continue;
+                            }
+                            Drawable bg=panel.getBackground();
+                            if(bg!=null) bg.invalidateSelf();
+                            panel.postInvalidateOnAnimation();
+                        }
+                    }
+                }
+            });
+        } catch(RuntimeException | LinkageError ignored) {}
+    }
+
     static void launcher(ClassLoader cl) {
+        anchorEdges(cl);
         XposedBridge.hookAllMethods(android.os.Process.class,"killProcess",new XC_MethodHook(){
             protected void beforeHookedMethod(MethodHookParam p){
                 // PixelXpert treats a temporarily unbound recentTasks proxy as fatal.
@@ -211,6 +293,10 @@ final class HomeBlur {
         XposedBridge.hookAllMethods(launcher,"onDestroy",new XC_MethodHook() {
             @Override protected void beforeHookedMethod(MethodHookParam p) {
                 Activity a=(Activity)p.thisObject;
+                if(a.getWindow().getDecorView()==wallpaperRoot.get()){
+                    stretch=0;
+                    surfaces.clear();
+                }
                 Object receiver=XposedHelpers.removeAdditionalInstanceField(a,KEY);
                 if(receiver instanceof BroadcastReceiver r) a.unregisterReceiver(r);
             }
@@ -234,6 +320,8 @@ final class HomeBlur {
         if (value == 0) {
             panels.evictAll();
             filtered=null;
+            stretch=0;
+            surfaces.clear();
             softened=false;
             restoreBlur();
             if (old instanceof Backdrop b) {
