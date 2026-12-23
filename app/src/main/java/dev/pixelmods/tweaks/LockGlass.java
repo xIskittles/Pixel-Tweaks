@@ -54,14 +54,10 @@ final class LockGlass {
     }
 
     private static int outline(Context c,String key) {
-        String role=pref(c,key+"_material");
-        if(role.matches("[a-z_]{2,64}")){
-            String suffix=c.getResources().getConfiguration().isNightModeActive()?"_dark":"_light";
-            int id=c.getResources().getIdentifier("system_"+role+suffix,"color","android");
-            if(id!=0) return c.getColor(id);
-        }
+        // PL uses the saved ARGB swatch for drawing. The _material entry
+        // identifies the picker selection, not a live system color reference.
         Object raw=value(c,key);
-        return raw instanceof Integer i ? i : c.getColor(android.R.color.system_accent1_100);
+        return raw instanceof Integer i ? i : Color.WHITE;
     }
 
     private static void observe(Context c) {

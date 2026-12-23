@@ -15,6 +15,7 @@ final class SplitShade {
     private static final String PKG = "com.android.systemui.shade.";
     static boolean quick;
     private static Object panel, qs;
+    private static boolean fromLockedQs;
     private static boolean armed, switching, target, driving, lockedPull;
     private static float x, y, travel, progress;
     private static long downTime = -1;
@@ -80,6 +81,10 @@ final class SplitShade {
         armed = switching = false;
         boolean opening = collapsed();
         lockedPull = false;
+        // A drag that starts inside open keyguard QS belongs to QS even after
+        // its height reaches zero. The next DOWN gets normal keyguard routing.
+        fromLockedQs = state()==1 && (boolean)callMethod(qs,"getExpanded") && !keyguardExiting();
+        if(fromLockedQs) quick=true;
         if (state() == 1 && !edge && !(boolean)callMethod(qs, "getExpanded")) {
             quick = false;
             target = false;
@@ -350,7 +355,11 @@ final class SplitShade {
         XposedBridge.hookAllMethods(handler, "onInterceptTouchEvent", touch);
         XposedBridge.hookAllMethods(q, "shouldQuickSettingsIntercept", new XC_MethodHook() {
             @Override protected void beforeHookedMethod(MethodHookParam p) {
-                if (p.thisObject == qs && (state() != 1 || !quick)) p.setResult(false);
+                if(p.thisObject!=qs) return;
+                if(fromLockedQs && state()==1 && !switching && p.args.length==3
+                        && (float)p.args[2]<0 && (boolean)callMethod(qs,"getExpanded")){
+                    p.setResult(true);
+                } else if(state()!=1 || !quick) p.setResult(false);
             }
         });
         XposedBridge.hookAllMethods(q, "setExpandImmediate", new XC_MethodHook() {
