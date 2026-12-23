@@ -257,8 +257,13 @@ final class HomeBlur {
                                 if (!UI.equals(getSentFromPackage())) return;
                                 Bitmap image=i.getParcelableExtra("image",Bitmap.class);
                                 if (image==null) {
-                                    if (decor.getBackground() instanceof Backdrop b && b.image==null
-                                            && b.strength>=10) send(a,new Intent(REQUEST).setPackage(UI));
+                                    if (decor.getBackground() instanceof Backdrop b && (b.image==null || i.getBooleanExtra("restart",false))){
+                                        if(!i.hasExtra("veil")) send(a,new Intent(REQUEST).setPackage(UI));
+                                        else if(b.id==i.getIntExtra("id",-1) && b.strength==i.getIntExtra("value",-1)){
+                                            try { XposedHelpers.callMethod(b.getDrawable(0),"setColor",i.getIntExtra("veil",0)); }
+                                            catch(RuntimeException | LinkageError ignored) {}
+                                        }
+                                    }
                                     return;
                                 }
                                 if (!(decor.getBackground() instanceof Backdrop b)
@@ -287,7 +292,10 @@ final class HomeBlur {
                     a.registerReceiver(receiver,filter,Context.RECEIVER_EXPORTED);
                     XposedHelpers.setAdditionalInstanceField(a,KEY,receiver);
                 }
-                decor.post(() -> updateBackground(a, decor));
+                decor.post(() -> {
+                    updateBackground(a, decor);
+                    if(!bound && decor.isAttachedToWindow()) findGlass(decor);
+                });
             }
         };
         XposedBridge.hookAllMethods(launcher,"onDestroy",new XC_MethodHook() {
@@ -303,6 +311,12 @@ final class HomeBlur {
         });
         XposedBridge.hookAllMethods(launcher, "onCreate", update);
         XposedBridge.hookAllMethods(launcher, "onResume", update);
+    }
+
+    private static void findGlass(View view){
+        bindGlass(view.getBackground());
+        if(view instanceof ViewGroup group)
+            for(int i=0;!bound && i<group.getChildCount();i++) findGlass(group.getChildAt(i));
     }
 
     // Previously recorded display lists still contain the cutouts into the sharp wallpaper.
@@ -325,6 +339,8 @@ final class HomeBlur {
             softened=false;
             restoreBlur();
             if (old instanceof Backdrop b) {
+                suspendBlur(b.getDrawable(0));
+                suppressed.remove(b.getDrawable(0));
                 decor.setBackground(b.original);
                 redrawGlass(decor);
             }
@@ -341,8 +357,12 @@ final class HomeBlur {
             Drawable blur = (Drawable)XposedHelpers.callMethod(
                     XposedHelpers.callMethod(decor,"getViewRootImpl"),"createBackgroundBlurDrawable");
             XposedHelpers.callMethod(blur,"setBlurRadius",Math.min(180, Math.round(value * decor.getResources().getDisplayMetrics().widthPixels / 960f)));
+            if(old instanceof Backdrop previous && previous.image==null){
+                suspendBlur(previous.getDrawable(0));
+                suppressed.remove(previous.getDrawable(0));
+            }
             decor.setBackground(new Backdrop(old instanceof Backdrop b ? b.original : old,blur,value,id));
-            if (value>=10) send(a,new Intent(REQUEST).setPackage(UI));
+            send(a,new Intent(REQUEST).setPackage(UI));
         } catch (RuntimeException | LinkageError unavailable) {
             XposedBridge.log("Pixel Tweaks wallpaper blur: "+unavailable);
         }

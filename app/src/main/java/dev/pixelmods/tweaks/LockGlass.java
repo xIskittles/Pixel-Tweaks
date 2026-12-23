@@ -28,6 +28,7 @@ final class LockGlass {
     private static final java.util.WeakHashMap<View,Boolean> surfaces=new java.util.WeakHashMap<>();
     private static final AtomicBoolean pending=new AtomicBoolean();
     private static boolean active,hubActive;
+    private static int hubRadius;
 
     private static Context launcherContext;
     private static final Handler main=new Handler(Looper.getMainLooper());
@@ -53,6 +54,12 @@ final class LockGlass {
     }
 
     private static int outline(Context c,String key) {
+        String role=pref(c,key+"_material");
+        if(role.matches("[a-z_]{2,64}")){
+            String suffix=c.getResources().getConfiguration().isNightModeActive()?"_dark":"_light";
+            int id=c.getResources().getIdentifier("system_"+role+suffix,"color","android");
+            if(id!=0) return c.getColor(id);
+        }
         Object raw=value(c,key);
         return raw instanceof Integer i ? i : c.getColor(android.R.color.system_accent1_100);
     }
@@ -157,6 +164,10 @@ final class LockGlass {
                 if (registered) return;
                 Context c = ((View)p.thisObject).getContext().getApplicationContext();
                 if (c == null) return;
+                // RemoteViews resources belong to the widget provider. Only
+                // SystemUI's own context can resolve its shade dimensions.
+                int dim=c.getResources().getIdentifier("max_shade_window_blur_radius","dimen",UI);
+                if(dim!=0) hubRadius=c.getResources().getDimensionPixelSize(dim);
                 c.registerReceiver(new BroadcastReceiver() {
                     @Override public void onReceive(Context ctx, Intent i) {
                         if (!HOME.equals(getSentFromPackage())) return;
@@ -178,7 +189,7 @@ final class LockGlass {
                             invalidateSurfaces();
                             for(ViewGroup host:new java.util.ArrayList<>(widgets.keySet()))
                                 if(host.isAttachedToWindow()) { widget(host,widgets.get(host)); host.requestLayout(); }
-                            android.util.Log.i("PixelGlass","Style " + java.util.Arrays.toString(next));
+                            android.util.Log.i("PixelGlass","Style " + java.util.Arrays.toString(next)+" tints "+java.util.Arrays.toString(tints)+" hub "+hubRadius);
                         }
                     }
                 },new IntentFilter(STYLE),Context.RECEIVER_EXPORTED);
@@ -235,6 +246,11 @@ final class LockGlass {
         invalidateSurfaces();
     }
 
+    static void wallpaperChanged(){
+        invalidateSurfaces();
+        for(ViewGroup host:widgets.keySet()) if(host!=null) host.invalidate();
+    }
+
     private static void invalidateSurfaces(){
         for(View v:surfaces.keySet()) {
             if(v.getBackground() instanceof Surface s) s.updateBlur(v);
@@ -257,7 +273,7 @@ final class LockGlass {
         final Paint border=new Paint(Paint.ANTI_ALIAS_FLAG);
         final RectF rect=new RectF();
         Drawable blur;
-        int localRadius;
+        int localRadius, localVeil;
         final int requested;
         final float corner;
         final int tint;
@@ -291,14 +307,21 @@ final class LockGlass {
         }
 
         void updateBlur(View v) {
-            int radius=index==0 && active && alpha==255 && v.isAttachedToWindow()
+            int radius=(index==0 ? active : hubActive) && alpha==255 && v.isAttachedToWindow()
                     && v.isShown() && v.getAlpha()>.01f && v.getWindowVisibility()==View.VISIBLE
-                    && requested>wallpaperRadius ? requested:0;
-            if(localRadius==radius) return;
+                    && requested>Math.max(wallpaperRadius,index==6 ? hubRadius : 0) ? requested:0;
+            int veil=wallpaperRadius>0 && index==0 ? WallpaperSoftener.lockVeil() : 0;
+            if(localRadius==radius && localVeil==veil) return;
             try {
                 if(blur==null) {
+                    if(radius==0) return;
                     blur=(Drawable)callMethod(callMethod(v,"getViewRootImpl"),"createBackgroundBlurDrawable");
                     callMethod(blur,"setCornerRadius",corner);
+                }
+                if(localVeil!=veil){
+                    localVeil=veil;
+                    try { callMethod(blur,"setColor",veil); }
+                    catch(RuntimeException | LinkageError ignored) {}
                 }
                 callMethod(blur,"setBlurRadius",radius);
                 localRadius=radius;
@@ -340,6 +363,7 @@ final class LockGlass {
             if(v.getBackground() instanceof Surface s) {
                 s.release();
                 s.blur=null;
+                s.localVeil=0;
             }
         }
     };

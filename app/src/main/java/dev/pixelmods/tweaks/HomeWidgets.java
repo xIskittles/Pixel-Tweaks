@@ -163,11 +163,14 @@ final class HomeWidgets {
         ActionSurface(int color) { super(color); }
     }
 
+    static int actionColor(View box) {
+        boolean night=box.getResources().getConfiguration().isNightModeActive();
+        return box.getResources().getColor(night ? android.R.color.system_accent2_600
+                : android.R.color.system_accent2_100, null);
+    }
+
     private static void actionSurface(View box) {
-        int mode = box.getResources().getConfiguration().uiMode;
-        boolean dark = (mode & android.content.res.Configuration.UI_MODE_NIGHT_MASK)
-                == android.content.res.Configuration.UI_MODE_NIGHT_YES;
-        int color = dark ? 0x36ffffff : 0x26000000;
+        int color=actionColor(box);
         if (box.getBackground() instanceof ActionSurface surface) {
             if (surface.getColor() != color) surface.setColor(color);
         } else {

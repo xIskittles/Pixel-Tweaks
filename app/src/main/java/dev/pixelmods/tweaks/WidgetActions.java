@@ -124,21 +124,34 @@ final class WidgetActions {
 
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
 
+        private void updatePalette() {
+            if (!buds) return;
+            boolean night=getResources().getConfiguration().isNightModeActive();
+            paint.setColor(getResources().getColor(night ? android.R.color.system_accent1_100
+                    : android.R.color.system_accent1_900, null));
+            GradientDrawable circle=new GradientDrawable();
+            circle.setShape(GradientDrawable.OVAL);
+            circle.setColor(HomeWidgets.actionColor(this));
+            int inset=Math.round(6*getResources().getDisplayMetrics().density);
+            setBackground(new android.graphics.drawable.InsetDrawable(
+                    new RippleDrawable(ColorStateList.valueOf(night ? 0x33ffffff : 0x22000000),circle,null),inset));
+            invalidate();
+        }
+
+        @Override protected void onConfigurationChanged(android.content.res.Configuration config) {
+            super.onConfigurationChanged(config);
+            updatePalette();
+        }
+
         Launch(AppWidgetHostView host, boolean buds) {
             super(host.getContext());
             this.buds = buds;
             widget = host;
             setContentDescription(buds ? "Открыть Soundcore" : "Открыть Календарь");
             if (buds) {
-                paint.setColor(getResources().getColor(android.R.color.system_accent1_200, null));
+                updatePalette();
                 paint.setStrokeCap(Paint.Cap.ROUND);
                 paint.setStrokeWidth(1.9f * getResources().getDisplayMetrics().density);
-                GradientDrawable circle = new GradientDrawable();
-                circle.setShape(GradientDrawable.OVAL);
-                circle.setColor((paint.getColor() & 0xffffff) | 0x35000000);
-                int inset = Math.round(6 * getResources().getDisplayMetrics().density);
-                setBackground(new android.graphics.drawable.InsetDrawable(
-                        new RippleDrawable(ColorStateList.valueOf(0x44ffffff), circle, null), inset));
             }
             setOnClickListener(v -> {
                 String pkg = buds ? SOUND : CALENDAR;

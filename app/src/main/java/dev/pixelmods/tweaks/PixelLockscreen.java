@@ -351,7 +351,7 @@ final class PixelLockscreen implements ViewTreeObserver.OnPreDrawListener, ViewT
 
     private View blurHost;
     private android.graphics.drawable.Drawable lockBlur;
-    private int lockLevel=-1, lastRadius=-1;
+    private int lockLevel=-1, lastRadius=-1, lastVeil;
 
     private void updateLockBlur(int status) {
         if (lockLevel==-2) return;
@@ -387,6 +387,13 @@ final class PixelLockscreen implements ViewTreeObserver.OnPreDrawListener, ViewT
             }
             if(lockBlur==null) lockBlur=(android.graphics.drawable.Drawable)XposedHelpers.callMethod(
                     XposedHelpers.callMethod(root,"getViewRootImpl"),"createBackgroundBlurDrawable");
+            int veil=WallpaperSoftener.lockVeil();
+            int color=(veil & 0xffffff) | (Math.round((veil>>>24)*(1-doze))<<24);
+            if(lastVeil!=color){
+                lastVeil=color;
+                try { XposedHelpers.callMethod(lockBlur,"setColor",color); }
+                catch(RuntimeException | LinkageError e) { android.util.Log.w("PixelSoft","Lock tint unavailable",e); }
+            }
             if(radius!=lastRadius) {
                 XposedHelpers.callMethod(lockBlur,"setBlurRadius",radius);
                 lastRadius=radius;
