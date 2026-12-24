@@ -43,7 +43,7 @@ final class TelegramNotice extends Drawable {
         } catch (RuntimeException | LinkageError unavailable) { return false; }
     }
 
-    private TelegramNotice(View v) {
+    TelegramNotice(View v) {
         android.content.res.Resources res = v.getResources();
         foreground = res.getColor(android.R.color.system_accent1_200, null);
         background = res.getColor(android.R.color.system_accent2_800, null);

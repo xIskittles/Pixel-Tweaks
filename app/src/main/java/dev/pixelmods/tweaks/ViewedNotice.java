@@ -64,13 +64,17 @@ final class ViewedNotice extends Drawable {
         });
     }
 
+    static boolean seenEntry(Object entry) {
+        return entry!=null && unseen!=null && !unseen.contains(entry);
+    }
+
     static boolean seen(View row) {
         if (unseen == null || row == null) return false;
         try {
             Object adapter = getObjectField(row, "mEntryAdapter");
             if (adapter == null || !adapter.getClass().getName().endsWith(".NotificationEntryAdapter")) return false;
             Object entry = getObjectField(adapter, "entry");
-            return entry != null && !unseen.contains(entry);
+            return seenEntry(entry);
         } catch (RuntimeException | LinkageError unavailable) { return false; }
     }
 
